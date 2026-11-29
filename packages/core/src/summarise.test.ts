@@ -986,6 +986,19 @@ describe('authz exec', () => {
     ]);
   });
 
+  it("reads a DAO's account (32 bytes) as another granter", async () => {
+    // DAO #1: cosmos-sdk `address.Module("dao", uint64be(1))` in bech32.
+    const dao = 'bze1fsv8555ywhurwvf60srv04656erguqs5z9e0x0a0x426kpnn445sgck0e5';
+    const theirs = pack(MsgSend, {
+      fromAddress: dao,
+      toAddress: STRANGER,
+      amount: [{ denom: 'ubze', amount: '1000000' }],
+    });
+    const s = await run([exec(theirs)]);
+    expect(s.rows).toContainEqual(['Runs from', dao, 'mono']);
+    expect(s.rows).not.toContainEqual(['Runs from', 'An account the wallet cannot read']);
+  });
+
   it('keeps an exec with broken bytes dangerous', async () => {
     const broken: AnyMsg = { typeUrl: MsgExec.typeUrl, value: new Uint8Array([10, 99]) };
     expect((await run([broken])).level).toBe('dangerous');

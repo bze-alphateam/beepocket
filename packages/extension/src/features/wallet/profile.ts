@@ -1,4 +1,4 @@
-import { isBzeAddress } from '@beepocket/core';
+import { isKeyBzeAddress } from '@beepocket/core';
 
 export interface ProfileAddress {
   index: number;
@@ -147,7 +147,8 @@ function validAddresses(x: unknown): x is ProfileAddress[] {
     if (typeof label !== 'string' || label.length < 1 || label.length > MAX_LABEL_LENGTH) {
       return false;
     }
-    if (typeof address !== 'string' || !isBzeAddress(address)) return false;
+    // Own accounts are derived from the phrase: always a 20-byte key hash.
+    if (typeof address !== 'string' || !isKeyBzeAddress(address)) return false;
     if (pubKey !== undefined && !validPubKey(pubKey)) return false;
     seen.add(index);
   }

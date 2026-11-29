@@ -69,6 +69,16 @@ describe('book.add', () => {
     });
   });
 
+  it('saves a DAO account (a 32-byte module address)', async () => {
+    // DAO #1: cosmos-sdk `address.Module("dao", uint64be(1))` in bech32.
+    const dao = 'bze1fsv8555ywhurwvf60srv04656erguqs5z9e0x0a0x426kpnn445sgck0e5';
+    const t = setup();
+    expect(await t.call('book.add', { name: 'Treasury', address: dao })).toMatchObject({
+      ok: true,
+    });
+    expect(t.stored()).toEqual([{ name: 'Treasury', address: dao }]);
+  });
+
   it('rejects an invalid address', async () => {
     const t = setup();
     expect(await t.call('book.add', { name: 'Alex', address: 'bze1nope' })).toMatchObject({

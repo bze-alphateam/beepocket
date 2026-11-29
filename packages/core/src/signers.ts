@@ -97,14 +97,15 @@ export function signersOf(msg: AnyMsg): string[] | null {
 }
 
 /**
- * The 20-byte hash of a `bze1…` address, in lower or upper case; `null` for anything else,
+ * The bytes of a `bze1…` address, in lower or upper case: the 20-byte hash of a key-held
+ * account or the 32 bytes of a derived one (a DAO's account). `null` for anything else,
  * including the same bytes under another chain's prefix.
  */
 export function bzeAddressHash(address: string): Uint8Array | null {
   try {
     const { prefix, words } = bech32.decode(address as `${string}1${string}`);
     const bytes = bech32.fromWords(words);
-    return prefix === BZE_PREFIX && bytes.length === 20 ? bytes : null;
+    return prefix === BZE_PREFIX && (bytes.length === 20 || bytes.length === 32) ? bytes : null;
   } catch {
     return null;
   }

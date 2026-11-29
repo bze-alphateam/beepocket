@@ -33,8 +33,26 @@ export function deriveAccount(mnemonic: string, index: number): Account {
   };
 }
 
-/** True for a valid bech32 `bze1…` address carrying a 20-byte hash. */
+/**
+ * True for a valid bech32 `bze1…` address: a 20-byte key-held account, or a 32-byte derived
+ * module account such as a DAO's (`address.Module("dao", id)`), which can receive funds and
+ * hold a token's admin rights like any other account.
+ */
 export function isBzeAddress(s: string): boolean {
+  try {
+    const { prefix, words } = bech32.decode(s as `${string}1${string}`);
+    const length = bech32.fromWords(words).length;
+    return prefix === BZE_PREFIX && (length === 20 || length === 32);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True for a `bze1…` address of a key-held account (a 20-byte hash), the only kind a recovery
+ * phrase derives. For the wallet's own accounts; any recipient takes {@link isBzeAddress}.
+ */
+export function isKeyBzeAddress(s: string): boolean {
   try {
     const { prefix, words } = bech32.decode(s as `${string}1${string}`);
     return prefix === BZE_PREFIX && bech32.fromWords(words).length === 20;
