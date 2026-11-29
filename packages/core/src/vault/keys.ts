@@ -48,6 +48,19 @@ export function isBzeAddress(s: string): boolean {
   }
 }
 
+/**
+ * True for a `bze1…` address of a key-held account (a 20-byte hash), the only kind a recovery
+ * phrase derives. For the wallet's own accounts; any recipient takes {@link isBzeAddress}.
+ */
+export function isKeyBzeAddress(s: string): boolean {
+  try {
+    const { prefix, words } = bech32.decode(s as `${string}1${string}`);
+    return prefix === BZE_PREFIX && bech32.fromWords(words).length === 20;
+  } catch {
+    return false;
+  }
+}
+
 /** First 8 characters, an ellipsis and the last 6 characters, e.g. `bze1q8t5…y4x4kf`. */
 export function shortAddress(address: string): string {
   return `${address.slice(0, 8)}…${address.slice(-6)}`;

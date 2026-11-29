@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { base64, bech32 } from '@scure/base';
-import { deriveAccount, isBzeAddress, shortAddress } from '../index';
+import { deriveAccount, isBzeAddress, isKeyBzeAddress, shortAddress } from '../index';
 
 const mnemonic = `${'abandon '.repeat(23)}art`;
 const golden = [
@@ -65,5 +65,19 @@ describe('isBzeAddress', () => {
 describe('shortAddress', () => {
   it('keeps the first 8 and last 6 characters', () => {
     expect(shortAddress(golden[0]?.address ?? '')).toBe('bze1r5v5…x0ts9g');
+  });
+});
+
+describe('isKeyBzeAddress', () => {
+  it('accepts the 20-byte addresses a phrase derives, and nothing else', () => {
+    for (const g of golden) expect(isKeyBzeAddress(g.address)).toBe(true);
+    // DAO #1, a 32-byte derived account: valid as a recipient, never as an own account.
+    const dao = 'bze1fsv8555ywhurwvf60srv04656erguqs5z9e0x0a0x426kpnn445sgck0e5';
+    expect(isBzeAddress(dao)).toBe(true);
+    expect(isKeyBzeAddress(dao)).toBe(false);
+    expect(isKeyBzeAddress(bech32.encode('cosmos', bech32.toWords(new Uint8Array(20))))).toBe(
+      false,
+    );
+    expect(isKeyBzeAddress('not an address')).toBe(false);
   });
 });
