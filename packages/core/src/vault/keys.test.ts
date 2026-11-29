@@ -36,12 +36,25 @@ describe('isBzeAddress', () => {
     for (const g of golden) expect(isBzeAddress(g.address)).toBe(true);
   });
 
+  // The account of DAO #1: bech32('bze', sha256(sha256('module') || 'dao' || 0x00 ||
+  // uint64be(1))), cosmos-sdk `address.Module("dao", sdk.Uint64ToBigEndian(1))`, 32 bytes.
+  const DAO_1 = 'bze1fsv8555ywhurwvf60srv04656erguqs5z9e0x0a0x426kpnn445sgck0e5';
+
+  it('accepts a 32-byte DAO account address, in either case', () => {
+    expect(bech32.fromWords(bech32.decode(DAO_1).words)).toHaveLength(32);
+    expect(isBzeAddress(DAO_1)).toBe(true);
+    expect(isBzeAddress(DAO_1.toUpperCase())).toBe(true);
+    expect(isBzeAddress(`${DAO_1.slice(0, -1)}6`)).toBe(false);
+  });
+
   it('rejects other prefixes, bad checksums and wrong lengths', () => {
     const data = bech32.toWords(new Uint8Array(20).fill(1));
     expect(isBzeAddress(bech32.encode('cosmos', data))).toBe(false);
-    expect(isBzeAddress(bech32.encode('bze', bech32.toWords(new Uint8Array(32).fill(1))))).toBe(
-      false,
-    );
+    expect(isBzeAddress(bech32.encode('cosmos', bech32.decode(DAO_1).words))).toBe(false);
+    for (const length of [19, 21, 31, 33]) {
+      const words = bech32.toWords(new Uint8Array(length).fill(1));
+      expect(isBzeAddress(bech32.encode('bze', words))).toBe(false);
+    }
     const bad = `${golden[0]?.address.slice(0, -1) ?? ''}q`;
     expect(isBzeAddress(bad)).toBe(false);
     expect(isBzeAddress('')).toBe(false);
