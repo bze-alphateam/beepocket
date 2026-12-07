@@ -1868,7 +1868,7 @@ function proposalActionParts(icon: MsgIcon, title: string, proposalId: bigint, s
 }
 
 function cleanupTopUpRecordsParts(msg: MsgCleanupTopUpRecords): Parts {
-  const rows: Array<[string, string]> = [['Source', msg.source]];
+  const rows: [string, string][] = [['Source', msg.source]];
   if (msg.address !== '') rows.push(['Address', msg.address]);
   return {
     level: 'normal',
