@@ -1868,13 +1868,14 @@ function proposalActionParts(icon: MsgIcon, title: string, proposalId: bigint, s
 }
 
 function cleanupTopUpRecordsParts(msg: MsgCleanupTopUpRecords): Parts {
-  const rows: [string, string][] = [['Source', msg.source]];
-  if (msg.address !== '') rows.push(['Address', msg.address]);
+  const source = safeText(msg.source, 80);
+  const rows: SummaryRow[] = [['Source', source, 'mono']];
+  if (msg.address !== '') rows.push(['Address', safeText(msg.address, 80), 'mono']);
   return {
     level: 'normal',
     icon: 'vote',
     title: 'Clean up DAO top-up records',
-    hero: msg.source,
+    hero: source,
     sub: 'deletes old top-up records',
     rows,
   };
