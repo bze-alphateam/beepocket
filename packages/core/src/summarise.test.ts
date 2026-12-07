@@ -2173,6 +2173,13 @@ const V83_SAMPLES: Record<string, AnyMsg> = {
     proposalId: 9n,
     limit: 50n,
   }),
+  [dao.MsgCleanupTopUpRecords.typeUrl]: pack(dao.MsgCleanupTopUpRecords, {
+    sender: ME,
+    source: 'sr/7',
+    address: STRANGER,
+    startHeight: 0n,
+    limit: 0n,
+  }),
   [dao.MsgUpdateDaoConfig.typeUrl]: pack(dao.MsgUpdateDaoConfig, {
     authority: STRANGER,
     daoId: 3n,
@@ -2324,6 +2331,9 @@ describe('DAO proposals', () => {
     );
     expect(headline(await run([v83(dao.MsgCleanupProposal.typeUrl)]))).toBe(
       'Clean up DAO proposal · Proposal #9 · deletes a finished proposal',
+    );
+    expect(headline(await run([v83(dao.MsgCleanupTopUpRecords.typeUrl)]))).toBe(
+      'Clean up DAO top-up records · sr/7 · deletes old top-up records',
     );
   });
 });

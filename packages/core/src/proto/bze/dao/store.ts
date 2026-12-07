@@ -1,4 +1,4 @@
-// Copied from @bze/bzejs 4.0.0 (src/bze/dao/store.ts); registry stand-in used, see README. Do not edit; re-copy on chain upgrades.
+// Copied from @bze/bzejs 4.0.1 (src/bze/dao/store.ts); registry stand-in used, see README. Do not edit; re-copy on chain upgrades.
 //@ts-nocheck
 import { Duration, DurationAmino, DurationSDKType } from "../../google/protobuf/duration";
 import { Coin, CoinAmino, CoinSDKType } from "../../cosmos/base/v1beta1/coin";
@@ -577,8 +577,9 @@ export interface Proposal {
   expedited: boolean;
   status: ProposalStatus;
   /**
-   * submit_height is the join-eligibility reference: stake joined at or after
-   * it does not count.
+   * submit_height is the eligibility reference: stake joined at or after it
+   * does not count, and a top-up at or after it counts only the amount staked
+   * before the first such top-up (its TopUpRecord).
    */
   submitHeight: bigint;
   /**
@@ -644,8 +645,9 @@ export interface ProposalAmino {
   expedited?: boolean;
   status?: ProposalStatus;
   /**
-   * submit_height is the join-eligibility reference: stake joined at or after
-   * it does not count.
+   * submit_height is the eligibility reference: stake joined at or after it
+   * does not count, and a top-up at or after it counts only the amount staked
+   * before the first such top-up (its TopUpRecord).
    */
   submit_height?: string;
   /**
@@ -820,8 +822,8 @@ export interface BallotSDKType {
 }
 /**
  * JoinRecord is the height an address joined an electorate source while the
- * source was pinned. Stake joined at or after a proposal's submit height does
- * not vote on it.
+ * source was pinned, or while the address still had top-up records on it.
+ * Stake joined at or after a proposal's submit height does not vote on it.
  * @name JoinRecord
  * @package bze.dao
  * @see proto type: bze.dao.JoinRecord
@@ -840,8 +842,8 @@ export interface JoinRecordProtoMsg {
 }
 /**
  * JoinRecord is the height an address joined an electorate source while the
- * source was pinned. Stake joined at or after a proposal's submit height does
- * not vote on it.
+ * source was pinned, or while the address still had top-up records on it.
+ * Stake joined at or after a proposal's submit height does not vote on it.
  * @name JoinRecordAmino
  * @package bze.dao
  * @see proto type: bze.dao.JoinRecord
@@ -860,8 +862,8 @@ export interface JoinRecordAminoMsg {
 }
 /**
  * JoinRecord is the height an address joined an electorate source while the
- * source was pinned. Stake joined at or after a proposal's submit height does
- * not vote on it.
+ * source was pinned, or while the address still had top-up records on it.
+ * Stake joined at or after a proposal's submit height does not vote on it.
  * @name JoinRecordSDKType
  * @package bze.dao
  * @see proto type: bze.dao.JoinRecord
@@ -917,6 +919,77 @@ export interface MemberRecordSDKType {
   dao_id: bigint;
   address: string;
   height: bigint;
+}
+/**
+ * TopUpRecord is the amount an address had staked in an electorate source
+ * right before a top-up made while a proposal on the source was in voting. A
+ * proposal submitted at or before the record's height counts at most this
+ * amount of the source for the address.
+ * @name TopUpRecord
+ * @package bze.dao
+ * @see proto type: bze.dao.TopUpRecord
+ */
+export interface TopUpRecord {
+  /**
+   * source is sr/{reward_id} or dr/{staking_denom}.
+   */
+  source: string;
+  address: string;
+  /**
+   * height is the block height of the top-up.
+   */
+  height: bigint;
+  /**
+   * amount is the stake before the top-up.
+   */
+  amount: string;
+}
+export interface TopUpRecordProtoMsg {
+  typeUrl: "/bze.dao.TopUpRecord";
+  value: Uint8Array;
+}
+/**
+ * TopUpRecord is the amount an address had staked in an electorate source
+ * right before a top-up made while a proposal on the source was in voting. A
+ * proposal submitted at or before the record's height counts at most this
+ * amount of the source for the address.
+ * @name TopUpRecordAmino
+ * @package bze.dao
+ * @see proto type: bze.dao.TopUpRecord
+ */
+export interface TopUpRecordAmino {
+  /**
+   * source is sr/{reward_id} or dr/{staking_denom}.
+   */
+  source?: string;
+  address?: string;
+  /**
+   * height is the block height of the top-up.
+   */
+  height?: string;
+  /**
+   * amount is the stake before the top-up.
+   */
+  amount?: string;
+}
+export interface TopUpRecordAminoMsg {
+  type: "/bze.dao.TopUpRecord";
+  value: TopUpRecordAmino;
+}
+/**
+ * TopUpRecord is the amount an address had staked in an electorate source
+ * right before a top-up made while a proposal on the source was in voting. A
+ * proposal submitted at or before the record's height counts at most this
+ * amount of the source for the address.
+ * @name TopUpRecordSDKType
+ * @package bze.dao
+ * @see proto type: bze.dao.TopUpRecord
+ */
+export interface TopUpRecordSDKType {
+  source: string;
+  address: string;
+  height: bigint;
+  amount: string;
 }
 function createBaseDaoConfig(): DaoConfig {
   return {
@@ -2009,8 +2082,8 @@ function createBaseJoinRecord(): JoinRecord {
 }
 /**
  * JoinRecord is the height an address joined an electorate source while the
- * source was pinned. Stake joined at or after a proposal's submit height does
- * not vote on it.
+ * source was pinned, or while the address still had top-up records on it.
+ * Stake joined at or after a proposal's submit height does not vote on it.
  * @name JoinRecord
  * @package bze.dao
  * @see proto type: bze.dao.JoinRecord
@@ -2206,6 +2279,124 @@ export const MemberRecord = {
     return {
       typeUrl: "/bze.dao.MemberRecord",
       value: MemberRecord.encode(message).finish()
+    };
+  },
+  registerTypeUrl() {}
+};
+function createBaseTopUpRecord(): TopUpRecord {
+  return {
+    source: "",
+    address: "",
+    height: BigInt(0),
+    amount: ""
+  };
+}
+/**
+ * TopUpRecord is the amount an address had staked in an electorate source
+ * right before a top-up made while a proposal on the source was in voting. A
+ * proposal submitted at or before the record's height counts at most this
+ * amount of the source for the address.
+ * @name TopUpRecord
+ * @package bze.dao
+ * @see proto type: bze.dao.TopUpRecord
+ */
+export const TopUpRecord = {
+  typeUrl: "/bze.dao.TopUpRecord",
+  is(o: any): o is TopUpRecord {
+    return o && (o.$typeUrl === TopUpRecord.typeUrl || typeof o.source === "string" && typeof o.address === "string" && typeof o.height === "bigint" && typeof o.amount === "string");
+  },
+  isSDK(o: any): o is TopUpRecordSDKType {
+    return o && (o.$typeUrl === TopUpRecord.typeUrl || typeof o.source === "string" && typeof o.address === "string" && typeof o.height === "bigint" && typeof o.amount === "string");
+  },
+  isAmino(o: any): o is TopUpRecordAmino {
+    return o && (o.$typeUrl === TopUpRecord.typeUrl || typeof o.source === "string" && typeof o.address === "string" && typeof o.height === "bigint" && typeof o.amount === "string");
+  },
+  encode(message: TopUpRecord, writer: BinaryWriter = BinaryWriter.create()): BinaryWriter {
+    if (message.source !== "") {
+      writer.uint32(10).string(message.source);
+    }
+    if (message.address !== "") {
+      writer.uint32(18).string(message.address);
+    }
+    if (message.height !== BigInt(0)) {
+      writer.uint32(24).int64(message.height);
+    }
+    if (message.amount !== "") {
+      writer.uint32(34).string(message.amount);
+    }
+    return writer;
+  },
+  decode(input: BinaryReader | Uint8Array, length?: number): TopUpRecord {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    let end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseTopUpRecord();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1:
+          message.source = reader.string();
+          break;
+        case 2:
+          message.address = reader.string();
+          break;
+        case 3:
+          message.height = reader.int64();
+          break;
+        case 4:
+          message.amount = reader.string();
+          break;
+        default:
+          reader.skipType(tag & 7);
+          break;
+      }
+    }
+    return message;
+  },
+  fromPartial(object: Partial<TopUpRecord>): TopUpRecord {
+    const message = createBaseTopUpRecord();
+    message.source = object.source ?? "";
+    message.address = object.address ?? "";
+    message.height = object.height !== undefined && object.height !== null ? BigInt(object.height.toString()) : BigInt(0);
+    message.amount = object.amount ?? "";
+    return message;
+  },
+  fromAmino(object: TopUpRecordAmino): TopUpRecord {
+    const message = createBaseTopUpRecord();
+    if (object.source !== undefined && object.source !== null) {
+      message.source = object.source;
+    }
+    if (object.address !== undefined && object.address !== null) {
+      message.address = object.address;
+    }
+    if (object.height !== undefined && object.height !== null) {
+      message.height = BigInt(object.height);
+    }
+    if (object.amount !== undefined && object.amount !== null) {
+      message.amount = object.amount;
+    }
+    return message;
+  },
+  toAmino(message: TopUpRecord): TopUpRecordAmino {
+    const obj: any = {};
+    obj.source = message.source === "" ? undefined : message.source;
+    obj.address = message.address === "" ? undefined : message.address;
+    obj.height = message.height !== BigInt(0) ? message.height?.toString() : undefined;
+    obj.amount = message.amount === "" ? undefined : message.amount;
+    return obj;
+  },
+  fromAminoMsg(object: TopUpRecordAminoMsg): TopUpRecord {
+    return TopUpRecord.fromAmino(object.value);
+  },
+  fromProtoMsg(message: TopUpRecordProtoMsg): TopUpRecord {
+    return TopUpRecord.decode(message.value);
+  },
+  toProto(message: TopUpRecord): Uint8Array {
+    return TopUpRecord.encode(message).finish();
+  },
+  toProtoMsg(message: TopUpRecord): TopUpRecordProtoMsg {
+    return {
+      typeUrl: "/bze.dao.TopUpRecord",
+      value: TopUpRecord.encode(message).finish()
     };
   },
   registerTypeUrl() {}

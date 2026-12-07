@@ -85,6 +85,7 @@ import {
   MsgAdminExecute,
   MsgCancelProposal,
   MsgCleanupProposal,
+  MsgCleanupTopUpRecords,
   MsgCreateDao,
   MsgNominateAdmin,
   MsgSettleProposal,
@@ -1866,6 +1867,19 @@ function proposalActionParts(icon: MsgIcon, title: string, proposalId: bigint, s
   };
 }
 
+function cleanupTopUpRecordsParts(msg: MsgCleanupTopUpRecords): Parts {
+  const rows: Array<[string, string]> = [['Source', msg.source]];
+  if (msg.address !== '') rows.push(['Address', msg.address]);
+  return {
+    level: 'normal',
+    icon: 'vote',
+    title: 'Clean up DAO top-up records',
+    hero: msg.source,
+    sub: 'deletes old top-up records',
+    rows,
+  };
+}
+
 function nominateAdminParts(l: Lookups, msg: MsgNominateAdmin): Parts {
   const dao = daoText(msg.daoId);
   if (msg.nominee === '') {
@@ -2734,6 +2748,8 @@ async function partsOf(l: Lookups, msg: AnyMsg, depth = 0, me?: string): Promise
           MsgCleanupProposal.decode(msg.value).proposalId,
           'deletes a finished proposal',
         );
+      case MsgCleanupTopUpRecords.typeUrl:
+        return cleanupTopUpRecordsParts(MsgCleanupTopUpRecords.decode(msg.value));
       case MsgNominateAdmin.typeUrl:
         return nominateAdminParts(l, MsgNominateAdmin.decode(msg.value));
       case MsgAcceptAdminNomination.typeUrl:

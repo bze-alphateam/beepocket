@@ -13,6 +13,7 @@
   "/bze.dao.MsgAdminExecute",
   "/bze.dao.MsgCancelProposal",
   "/bze.dao.MsgCleanupProposal",
+  "/bze.dao.MsgCleanupTopUpRecords",
   "/bze.dao.MsgCreateDao",
   "/bze.dao.MsgNominateAdmin",
   "/bze.dao.MsgSettleProposal",

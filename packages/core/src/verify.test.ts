@@ -474,6 +474,10 @@ describe('verifySignRequest signers of DAO, guardian and token config messages',
     ['MsgSettleProposal', (s) => msg(daoMsgs.MsgSettleProposal, { sender: s, proposalId: 1n })],
     ['MsgCleanupProposal', (s) => msg(daoMsgs.MsgCleanupProposal, { sender: s, proposalId: 1n })],
     [
+      'MsgCleanupTopUpRecords',
+      (s) => msg(daoMsgs.MsgCleanupTopUpRecords, { sender: s, source: 'sr/1', address: OTHER }),
+    ],
+    [
       'MsgUpdateMembers',
       (s) => msg(daoMsgs.MsgUpdateMembers, { authority: s, daoId: 1n, add: [OTHER] }),
     ],
