@@ -1,4 +1,4 @@
-// Copied from @bze/bzejs 4.0.0 (src/bze/tokenfactory/tx.ts); registry stand-in used, see README. Do not edit; re-copy on chain upgrades.
+// Copied from @bze/bzejs 4.0.1 (src/bze/tokenfactory/tx.ts); registry stand-in used, see README. Do not edit; re-copy on chain upgrades.
 //@ts-nocheck
 import { Params, ParamsAmino, ParamsSDKType, Metadata, MetadataAmino, MetadataSDKType } from "../../cosmos/bank/v1beta1/bank";
 import { DenomBranding, DenomBrandingAmino, DenomBrandingSDKType } from "./denom_branding";

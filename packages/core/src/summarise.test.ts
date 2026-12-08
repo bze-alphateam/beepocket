@@ -1945,6 +1945,26 @@ describe('BZE and cosmos message summaries', () => {
     expect(s.hero).not.toContain('\u202E');
   });
 
+  it('sanitises and bounds the source and address of a top-up record clean-up', async () => {
+    const s = await run([
+      pack(dao.MsgCleanupTopUpRecords, {
+        sender: ME,
+        source: `sr/\u202E1${'x'.repeat(300)}`,
+        address: `bze\u0007\u202E${'y'.repeat(300)}`,
+        startHeight: 0n,
+        limit: 0n,
+      }),
+    ]);
+    expect(Array.from(s.hero).length).toBeLessThanOrEqual(81);
+    expect(s.hero).not.toContain('\u202E');
+    for (const [, value] of s.rows) {
+      expect(Array.from(value).length).toBeLessThanOrEqual(81);
+      expect(value).not.toContain('\u0007');
+      expect(value).not.toContain('\u202E');
+    }
+    expect(s.rows.map((r) => r[2])).toEqual(['mono', 'mono']);
+  });
+
   it('lists each multi-send output with its full address and contact name', async () => {
     const s = await run([sample(MsgMultiSend.typeUrl)]);
     expect(s.rows).toEqual([
@@ -2173,6 +2193,13 @@ const V83_SAMPLES: Record<string, AnyMsg> = {
     proposalId: 9n,
     limit: 50n,
   }),
+  [dao.MsgCleanupTopUpRecords.typeUrl]: pack(dao.MsgCleanupTopUpRecords, {
+    sender: ME,
+    source: 'sr/7',
+    address: STRANGER,
+    startHeight: 0n,
+    limit: 0n,
+  }),
   [dao.MsgUpdateDaoConfig.typeUrl]: pack(dao.MsgUpdateDaoConfig, {
     authority: STRANGER,
     daoId: 3n,
@@ -2324,6 +2351,9 @@ describe('DAO proposals', () => {
     );
     expect(headline(await run([v83(dao.MsgCleanupProposal.typeUrl)]))).toBe(
       'Clean up DAO proposal · Proposal #9 · deletes a finished proposal',
+    );
+    expect(headline(await run([v83(dao.MsgCleanupTopUpRecords.typeUrl)]))).toBe(
+      'Clean up DAO top-up records · sr/7 · deletes old top-up records',
     );
   });
 });
