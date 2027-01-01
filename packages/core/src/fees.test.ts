@@ -449,7 +449,8 @@ describe('FeeEstimator.estimate', () => {
     expect(token.options).toEqual([{ denom: X, amount: 1n, gasLimit: 2n, gasUsed: 1n }]);
     // the native fee is rounded up before the conversion: gas 3 -> 4 -> 0.04 -> 1 ubze, which
     // at 1 BZE per uY is 1.1 -> 2 uY (one rounding at the end would give 0.044 -> 1)
-    const even = pool(NATIVE, Y, MIN_LIQUIDITY, MIN_LIQUIDITY);
+    // (above the minimum native liquidity: a pool at exactly the minimum is not eligible)
+    const even = pool(NATIVE, Y, 2n * MIN_LIQUIDITY, 2n * MIN_LIQUIDITY);
     const stepwise = await estimate(estimator(chainWith([even], { gasUsed: 3n })), [[Y, 5n]]);
     expect(stepwise.options).toEqual([{ denom: Y, amount: 2n, gasLimit: 4n, gasUsed: 3n }]);
   });
