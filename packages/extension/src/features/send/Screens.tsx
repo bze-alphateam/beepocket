@@ -137,8 +137,11 @@ export function PendingScreen({ amount, symbol }: { amount: string; symbol: stri
 
 export type Outcome =
   | { kind: 'success'; txHash: string; explorerUrl: string }
-  /** `lost`: the broadcast's outcome is unknown; it may or may not reach the chain. */
-  | { kind: 'unconfirmed'; txHash: string; explorerUrl: string | null; lost: boolean }
+  /**
+   * `lost`: the broadcast's outcome is unknown; it may or may not reach the chain. No `txHash`
+   * when the wallet service's answer itself was lost.
+   */
+  | { kind: 'unconfirmed'; txHash?: string; explorerUrl: string | null; lost: boolean }
   /**
    * `txHash` when the chain included it and it failed there (the fee was taken). `reason`: plain
    * words for a node refusal that has them; `message` then stays the node's own text.

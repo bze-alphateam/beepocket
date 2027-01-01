@@ -561,6 +561,33 @@ describe('result', () => {
     expect(button(host, 'Try again')).toBeNull();
   });
 
+  it('never calls a send failed when the wallet service lost its answer, with no hash to show', async () => {
+    const { host, call } = setup({
+      'send.submit': () => fail('transport', 'The wallet service did not answer.'),
+    });
+    await toReview(host);
+    await press(host, 'Confirm and send');
+    expect(host.textContent).toContain('Status unknown');
+    expect(host.textContent).toContain('check Activity before you send again');
+    expect(host.textContent).not.toContain('Send failed');
+    expect(host.textContent).not.toContain('did not move');
+    expect(host.textContent).not.toContain('Tx hash');
+    expect(button(host, 'Try again')).toBeNull();
+    expect(call.mock.calls.some(([m]) => m === 'send.status')).toBe(false);
+    await press(host, 'Done');
+    expect(host.textContent).toBe('HOME ubze');
+  });
+
+  it('still says failed for an error of the wallet service that proves nothing was sent', async () => {
+    const { host } = setup({
+      'send.submit': () => fail('internal', 'The wallet could not complete the request.'),
+    });
+    await toReview(host);
+    await press(host, 'Confirm and send');
+    expect(host.textContent).toContain('Send failed');
+    expect(host.textContent).not.toContain('Status unknown');
+  });
+
   it('stays on Review and says a previous send is still pending', async () => {
     const { host, call } = setup({
       'send.submit': () => fail('send-pending', 'A previous send is still pending.'),
