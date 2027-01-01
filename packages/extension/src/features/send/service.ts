@@ -37,6 +37,7 @@ import type {
   TxStatus,
 } from '../../protocol/send';
 import { WalletErrorCodes, type WalletAddress, type WalletState } from '../../protocol/wallet';
+import { memoOf, memoRefusal } from './memo';
 import { multiplierOf, pricingToWire } from './override';
 import { TIMEOUT_BLOCKS, type PendingSend, type PendingSends } from './pending';
 
@@ -131,6 +132,9 @@ export class SendService {
     if (!isBzeAddress(req.to)) {
       return fail(SendErrorCodes.invalidAddress, 'This is not a BeeZee address.');
     }
+    const memo = memoOf(req.memo ?? '');
+    const memoRefused = memoRefusal(memo);
+    if (memoRefused) return memoRefused;
     const token = await this.token(req.denom);
     if (!token.ok) return token;
     const typed = req.max === true ? null : parseAmount(req.amount.trim(), token.value.decimals);
@@ -158,7 +162,7 @@ export class SendService {
     // simulated with a real fee coin of one unit, which may be in the token being sent.
     let amount = typed ?? (balance > 1n ? balance - 1n : balance);
     for (let pass = 0; pass < MAX_PASSES; pass++) {
-      const estimate = await this.estimate(ctx, pubKey, req, amount);
+      const estimate = await this.estimate(ctx, pubKey, req, amount, memo);
       if (!estimate.ok) {
         // The whole balance (typed, or max of a single unit) leaves nothing for a fee coin of the
         // sent token; when no other token could be simulated either, say what to do about it.
@@ -193,6 +197,7 @@ export class SendService {
         },
         amount: amount.toString(),
         balance: balance.toString(),
+        ...(memo === '' ? {} : { memo }),
         gasLimit: fee.gasLimit,
         fee,
         options,
@@ -210,6 +215,13 @@ export class SendService {
     if (![req.amount, req.feeAmount, req.gasLimit].every((n) => BASE_UNITS.test(n))) {
       return fail(ErrorCodes.badRequest, 'send.submit got a malformed quote.');
     }
+    // The quote's memo comes back as it was reviewed: trimmed, and checked again here.
+    const memo = req.memo ?? '';
+    if (memoOf(memo) !== memo) {
+      return fail(ErrorCodes.badRequest, 'send.submit got a malformed quote.');
+    }
+    const memoRefused = memoRefusal(memo);
+    if (memoRefused) return memoRefused;
     const amount = BigInt(req.amount);
     const reviewedFee = BigInt(req.feeAmount);
     if (amount === 0n) return fail(SendErrorCodes.invalidAmount, 'Enter an amount above zero.');
@@ -280,7 +292,7 @@ export class SendService {
     }
 
     // Simulate again right before signing, with the sequence just read.
-    const bodyBytes = this.body(ctx, req.to, req.denom, amount);
+    const bodyBytes = this.body(ctx, req.to, req.denom, amount, req.memo ?? '');
     const estimate = await guarded(() =>
       this.deps.fees.estimate({
         bodyBytes,
@@ -481,9 +493,10 @@ export class SendService {
     return derived.ok ? derived.value : (ctx.accountPubKey ?? SIMULATION_PUBKEY);
   }
 
-  /** The body is simulated with the same expiry it is signed with, so the gas matches. */
-  private body(ctx: Context, to: string, denom: string, amount: bigint): Uint8Array {
+  /** The body is simulated with the same expiry and memo it is signed with, so the gas matches. */
+  private body(ctx: Context, to: string, denom: string, amount: bigint, memo: string): Uint8Array {
     return buildBody({
+      memo,
       timeoutHeight: this.timeoutHeight(ctx),
       messages: [
         encodeMsgSend({
@@ -500,10 +513,11 @@ export class SendService {
     pubKey: Uint8Array,
     req: SendPrepareRequest,
     amount: bigint,
+    memo: string,
   ): Promise<Result<FeeEstimate>> {
     return guarded(() =>
       this.deps.fees.estimate({
-        bodyBytes: this.body(ctx, req.to, req.denom, amount),
+        bodyBytes: this.body(ctx, req.to, req.denom, amount, memo),
         pubKey,
         sequence: ctx.sequence,
         balances: ctx.balances,

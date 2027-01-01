@@ -147,6 +147,13 @@
   word-break: break-all;
 }
 
+/* The memo on Review: all of it, wrapped, since it is signed as shown. */
+.bp-send-memo {
+  max-width: 210px;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
 .bp-send-info {
   display: flex;
   align-items: flex-start;

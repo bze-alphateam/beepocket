@@ -17,6 +17,9 @@ export const send = {
   'send.to.own': 'your address',
   'send.to.unknown': 'Not in your address book',
   'send.to.save': 'Save it',
+  'send.memo': 'Memo',
+  'send.memo.placeholder': 'Optional',
+  'send.memo.hint': 'Exchanges often need a memo for a deposit. Anyone can read it.',
   'send.amount': 'Amount',
   'send.amount.max': 'MAX',
   'send.amount.max.label': 'Max',
@@ -27,6 +30,7 @@ export const send = {
   'send.review.edit': 'Edit',
   'send.review.fee': 'Network fee',
   'send.review.total': 'Total',
+  'send.review.memo': 'Memo',
   'send.review.warning': "Check the address. A sent transaction can't be undone.",
   'send.review.confirm': 'Confirm and send',
   'send.review.changed': 'The network fee changed. Check the new numbers before you send.',
@@ -127,6 +131,12 @@ export const send = {
   'send.error.keyMismatch':
     "This address's key on the network is not the wallet's. Nothing was sent.",
   'send.error.locked': 'The wallet is locked.',
+  'send.error.memoCharacters':
+    'Use one line of plain text, with no line breaks or hidden characters.',
+  'send.error.memoTooLong':
+    'The memo can be at most 256 bytes long. Some characters take more than one.',
+  'send.error.memoPhrase':
+    'This is a recovery phrase. Never put it in a memo: memos are public for ever.',
   'send.error.quotaExceeded':
     'This transfer is over the daily limit for this route. Try a smaller amount or try again later.',
   'send.error.denomBlocked': 'Transfers of this token to other chains are stopped.',

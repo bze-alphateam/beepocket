@@ -67,6 +67,12 @@ export function errorText(error: { code: string; message: string }, symbol: stri
         return 'send.error.keyMismatch';
       case SendErrorCodes.pendingSend:
         return 'send.error.pending';
+      case SendErrorCodes.memoCharacters:
+        return 'send.error.memoCharacters';
+      case SendErrorCodes.memoTooLong:
+        return 'send.error.memoTooLong';
+      case SendErrorCodes.memoPhrase:
+        return 'send.error.memoPhrase';
       case 'wallet_locked':
         return 'send.error.locked';
       default:

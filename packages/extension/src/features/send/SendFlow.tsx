@@ -33,6 +33,7 @@ import { NetworkPill } from '../settings/NetworkPill';
 import { quoteAdvanced } from './Advanced';
 import { useSendEnv } from './env';
 import { errorText, exact, feeText, plainAmount, refusalText } from './format';
+import { memoOf, memoProblem } from './memo';
 import { PendingScreen, ResultScreen, ReviewScreen, matchLabel, type Outcome } from './Screens';
 import { FeeSheet, FromSheet, type FromRow } from './Sheets';
 
@@ -83,6 +84,13 @@ const AMOUNT_ERRORS: readonly string[] = [
   SendErrorCodes.invalidAmount,
   SendErrorCodes.insufficientFunds,
   SendErrorCodes.amountLeavesNoFee,
+];
+
+/** Memo refusals show under the memo. */
+const MEMO_ERRORS: readonly string[] = [
+  SendErrorCodes.memoCharacters,
+  SendErrorCodes.memoTooLong,
+  SendErrorCodes.memoPhrase,
 ];
 
 /** Send form → review → pending → success / failed, in one route. */
@@ -189,6 +197,8 @@ function Flow({ route, loaded }: { route: SendRoute; loaded: Loaded }) {
   const [to, setTo] = useState('');
   const [amount, setAmount] = useState('');
   const [max, setMax] = useState(false);
+  /** Kept through Review and back; a finished send leaves the flow, and the memo with it. */
+  const [memo, setMemo] = useState('');
   /** The fee token the user picked on the form; null lets the default rule choose. */
   const [feeDenom, setFeeDenom] = useState<string | null>(null);
   /** Advanced settings for `feeDenom`, this send only; null for the estimate. */
@@ -241,13 +251,17 @@ function Flow({ route, loaded }: { route: SendRoute; loaded: Loaded }) {
         : parsed > available
           ? t('send.error.funds')
           : null;
+  // A memo that cannot be signed never leaves the popup, not even for the fee estimate.
+  const signedMemo = memoOf(memo);
+  const memoIssue = memoProblem(signedMemo);
   const ready =
     fromRow !== undefined &&
     available > 0n &&
     isBzeAddress(target) &&
-    (max || (typed !== '' && amountProblem === null));
+    (max || (typed !== '' && amountProblem === null)) &&
+    memoIssue === null;
   const draftKey = ready
-    ? JSON.stringify([fromIndex, target, max ? '' : typed, max, feeDenom, override])
+    ? JSON.stringify([fromIndex, target, max ? '' : typed, max, signedMemo, feeDenom, override])
     : null;
 
   const request = () => ({
@@ -256,6 +270,7 @@ function Flow({ route, loaded }: { route: SendRoute; loaded: Loaded }) {
     denom: token.denom,
     amount: typed,
     ...(max ? { max: true } : {}),
+    ...(signedMemo === '' ? {} : { memo: signedMemo }),
     ...(feeDenom === null ? {} : { feeDenom }),
     ...(override === null ? {} : { override }),
   });
@@ -289,7 +304,7 @@ function Flow({ route, loaded }: { route: SendRoute; loaded: Loaded }) {
 
   /** A fresh quote for Review, with the fee token chosen on the form. */
   const toReview = async () => {
-    if (busyRef.current) return;
+    if (busyRef.current || memoIssue !== null) return;
     busyRef.current = true;
     setBusy(true);
     setError(null);
@@ -329,6 +344,7 @@ function Flow({ route, loaded }: { route: SendRoute; loaded: Loaded }) {
       feeDenom: quote.fee.denom,
       feeAmount: quote.fee.amount,
       gasLimit: quote.fee.gasLimit,
+      ...(quote.memo === undefined ? {} : { memo: quote.memo }),
       ...(quote.override === undefined ? {} : { override: quote.override }),
     });
     setBusy(false);
@@ -476,8 +492,16 @@ function Flow({ route, loaded }: { route: SendRoute; loaded: Loaded }) {
     (error !== null && AMOUNT_ERRORS.includes(error.code)
       ? errorText(error, token.symbol)
       : undefined);
+  const memoError =
+    memoIssue !== null
+      ? errorText({ code: memoIssue, message: '' }, token.symbol)
+      : error !== null && MEMO_ERRORS.includes(error.code)
+        ? errorText(error, token.symbol)
+        : undefined;
   const formError =
-    error !== null && !AMOUNT_ERRORS.includes(error.code) ? errorText(error, token.symbol) : null;
+    error !== null && !AMOUNT_ERRORS.includes(error.code) && !MEMO_ERRORS.includes(error.code)
+      ? errorText(error, token.symbol)
+      : null;
   const shownFee = estimate?.fee ?? null;
   const advanced = estimate ? quoteAdvanced(estimate) : null;
   const feeShort = shownFee === null ? '' : feeText(shownFee);
@@ -503,7 +527,7 @@ function Flow({ route, loaded }: { route: SendRoute; loaded: Loaded }) {
             key="review"
             type="submit"
             form={FORM_ID}
-            disabled={busy || target === '' || (!max && typed === '')}
+            disabled={busy || target === '' || (!max && typed === '') || memoIssue !== null}
           >
             {t('send.review')}
           </Button>
@@ -576,6 +600,17 @@ function Flow({ route, loaded }: { route: SendRoute; loaded: Loaded }) {
             )}
           </p>
         </div>
+        <Field
+          label={t('send.memo')}
+          placeholder={t('send.memo.placeholder')}
+          value={memo}
+          onInput={(v) => {
+            setMemo(v);
+            setError(null);
+          }}
+          error={memoError}
+          hint={t('send.memo.hint')}
+        />
         <Field
           label={t('send.amount')}
           size="amount"
