@@ -6,6 +6,7 @@ import {
   TransportError,
   TxTimeoutError,
   UnexpectedResponseError,
+  UnsupportedAccountError,
   balancesMayBeCut,
   buildAuthInfo,
   buildBody,
@@ -79,6 +80,8 @@ const TX_HASH = /^[0-9A-Fa-f]{64}$/;
 const ALREADY_SENT = { codespace: 'sdk', code: 19 };
 const BASE_UNITS = /^\d{1,60}$/;
 const CANNOT_PAY = "This address can't pay the network fee.";
+const VESTING_ACCOUNT = "This is a vesting account. BeePocket can't send from it yet.";
+const UNSUPPORTED_ACCOUNT = "BeePocket can't send from this kind of account yet.";
 const LEAVES_NO_FEE = {
   code: SendErrorCodes.amountLeavesNoFee,
   message: 'Leave room for the network fee, or use max.',
@@ -98,6 +101,11 @@ function nodeProblem(e: unknown): Result<never> | null {
   if (e instanceof SimulationError) return fail(SendErrorCodes.simulationFailed, e.message);
   if (e instanceof BroadcastError) {
     return fail(SendErrorCodes.rejected, e.rawLog === '' ? e.message : e.rawLog);
+  }
+  if (e instanceof UnsupportedAccountError) {
+    return e.vesting
+      ? fail(SendErrorCodes.vestingAccount, VESTING_ACCOUNT)
+      : fail(SendErrorCodes.unsupportedAccount, UNSUPPORTED_ACCOUNT);
   }
   if (
     e instanceof TransportError ||

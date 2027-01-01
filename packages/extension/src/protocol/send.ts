@@ -28,6 +28,10 @@ export const SendErrorCodes = {
   rejected: 'tx-rejected',
   /** The node could not be reached or answered something unusable. */
   network: 'network-error',
+  /** The address is a vesting account: BeePocket can't send from it yet. */
+  vestingAccount: 'vesting-account',
+  /** The address is an account of another type than a plain one: nothing can be sent yet. */
+  unsupportedAccount: 'unsupported-account',
   /** The address's on-chain key is not the wallet's key for it: nothing is signed. */
   keyMismatch: 'key-mismatch',
   /** The address signed a send moments ago that may still land: nothing new is signed yet. */

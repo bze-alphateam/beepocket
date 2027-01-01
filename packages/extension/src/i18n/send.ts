@@ -123,6 +123,8 @@ export const send = {
   'send.error.fundFirst': 'Fund this address first.',
   'send.error.token': "This token's details could not be read.",
   'send.error.network': 'The network did not answer. Try again in a moment.',
+  'send.error.vesting': "This is a vesting account. BeePocket can't send from it yet.",
+  'send.error.unsupportedAccount': "BeePocket can't send from this kind of account yet.",
   'send.error.pending': 'A previous send is still pending — check Activity before you send again.',
   'send.error.keyMismatch':
     "This address's key on the network is not the wallet's. Nothing was sent.",

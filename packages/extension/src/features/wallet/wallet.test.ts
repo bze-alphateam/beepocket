@@ -3,6 +3,7 @@ import {
   deriveAccount,
   InvalidRecordError,
   LocalSigner,
+  UnsupportedAccountError,
   Vault,
   WebCryptoCipher,
   WrongPasswordError,
@@ -57,11 +58,15 @@ class FakeAlarms implements Alarms {
   }
 }
 
-/** Funds and accounts per address; `failing` addresses throw on every lookup. */
+/**
+ * Funds and accounts per address; `failing` addresses throw on every lookup, and the account
+ * lookup of an `unsupported` address names its type.
+ */
 class FakeChain {
   funded = new Set<string>();
   accounts = new Set<string>();
   failing = new Set<string>();
+  unsupported = new Map<string, string>();
   lookups = 0;
   asClient(): ChainClient {
     return {
@@ -73,6 +78,8 @@ class FakeChain {
       account: (a: string) => {
         this.lookups++;
         if (this.failing.has(a)) return Promise.reject(new Error('down'));
+        const type = this.unsupported.get(a);
+        if (type !== undefined) return Promise.reject(new UnsupportedAccountError(type));
         return Promise.resolve(
           this.accounts.has(a)
             ? ({ accountNumber: 1n, sequence: 0n, pubKey: null } satisfies ChainAccount)
@@ -219,6 +226,16 @@ describe('import', () => {
       await t.call('wallet.importWallet', { password: PASSWORD, mnemonic: PHRASE }),
     );
     expect(addresses.map((a) => a.index)).toEqual([0, 4]);
+  });
+
+  it('keeps an address whose account is vesting or of another unsupported type', async () => {
+    const t = await rig();
+    t.chain.unsupported.set(addr(2), '/cosmos.vesting.v1beta1.DelayedVestingAccount');
+    t.chain.unsupported.set(addr(3), '/cosmos.auth.v1beta1.ModuleAccount');
+    const { addresses } = value(
+      await t.call('wallet.importWallet', { password: PASSWORD, mnemonic: PHRASE }),
+    );
+    expect(addresses.map((a) => a.index)).toEqual([0, 2, 3]);
   });
 
   it('accepts 12 words and rejects a bad checksum', async () => {

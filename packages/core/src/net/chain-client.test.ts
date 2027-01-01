@@ -41,6 +41,7 @@ import {
   TransportError,
   TxTimeoutError,
   UnexpectedResponseError,
+  UnsupportedAccountError,
   withBalancesOf,
   type ChainClient,
   type HttpTransport,
@@ -80,17 +81,30 @@ describe('RestChainClient.account', () => {
     expect(await new RestChainClient(t, MAINNET).account('bze1new')).toBeNull();
   });
 
-  it('rejects account types other than BaseAccount', async () => {
-    const body = {
-      account: {
-        ...accountMain.body.account,
-        '@type': '/cosmos.vesting.v1beta1.ContinuousVestingAccount',
-      },
-    };
+  it('names a vesting account as such, not as a malformed answer', async () => {
+    for (const kind of [
+      'ContinuousVestingAccount',
+      'DelayedVestingAccount',
+      'PeriodicVestingAccount',
+      'PermanentLockedAccount',
+    ]) {
+      const type = `/cosmos.vesting.v1beta1.${kind}`;
+      const body = { account: { ...accountMain.body.account, '@type': type } };
+      const t = mainnet().on('GET', '/cosmos/auth/v1beta1/accounts/bze1x', json(200, body));
+      const read = new RestChainClient(t, MAINNET).account('bze1x');
+      await expect(read).rejects.toBeInstanceOf(UnsupportedAccountError);
+      await expect(read).rejects.not.toBeInstanceOf(UnexpectedResponseError);
+      await expect(read).rejects.toMatchObject({ accountType: type, vesting: true });
+    }
+  });
+
+  it('rejects any other account type than BaseAccount as unsupported, not vesting', async () => {
+    const type = '/cosmos.auth.v1beta1.ModuleAccount';
+    const body = { account: { ...accountMain.body.account, '@type': type } };
     const t = mainnet().on('GET', '/cosmos/auth/v1beta1/accounts/bze1x', json(200, body));
-    await expect(new RestChainClient(t, MAINNET).account('bze1x')).rejects.toThrow(
-      expect.objectContaining({ name: 'UnexpectedResponseError', path: 'account.@type' }) as Error,
-    );
+    const read = new RestChainClient(t, MAINNET).account('bze1x');
+    await expect(read).rejects.toBeInstanceOf(UnsupportedAccountError);
+    await expect(read).rejects.toMatchObject({ accountType: type, vesting: false });
   });
 
   it('names the missing field', async () => {

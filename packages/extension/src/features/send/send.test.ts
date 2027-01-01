@@ -13,6 +13,8 @@ import {
   RestChainClient,
   SimulationError,
   TxTimeoutError,
+  UnexpectedResponseError,
+  UnsupportedAccountError,
   signDocBytes,
   txRawBytes,
   type HttpTransport,
@@ -84,11 +86,13 @@ function varint(n: bigint): number[] {
 const withTimeout = (body: Uint8Array, height: bigint): Uint8Array =>
   Uint8Array.from([...body, 0x18, ...varint(height)]);
 
+type NodeAccount = { accountNumber: bigint; sequence: bigint } | null | Error;
+
 interface Options {
   state?: 'unlocked' | 'weakLocked' | 'locked';
   balances?: Record<string, bigint>;
-  /** null: the address is not on chain yet. */
-  account?: { accountNumber: bigint; sequence: bigint } | null;
+  /** null: the address is not on chain yet; an error: the lookup fails with it. */
+  account?: NodeAccount;
   /** What a simulation with a fee in BZE (or none) uses. */
   gasUsed?: bigint;
   /** What a simulation with a fee in another token uses. */
@@ -166,13 +170,10 @@ function setup(opts: Options = {}) {
     broadcastError: null as Error | null,
     /** The hash the node answers a broadcast with; null answers the real hash of the bytes. */
     broadcastHash: null as string | null,
-    /** null: the address is not on chain yet. */
+    /** null: the address is not on chain yet; an error: the lookup fails with it. */
     account:
       opts.account === undefined
-        ? ({ accountNumber: 7n, sequence: 3n } as {
-            accountNumber: bigint;
-            sequence: bigint;
-          } | null)
+        ? ({ accountNumber: 7n, sequence: 3n } as NodeAccount)
         : opts.account,
     height: HEIGHT as bigint | Error,
     now: 1_000_000,
@@ -196,6 +197,7 @@ function setup(opts: Options = {}) {
     account: () => {
       calls.account++;
       const account = control.account;
+      if (account instanceof Error) return Promise.reject(account);
       return Promise.resolve(account && { ...account, pubKey: control.accountPubKey });
     },
     latestHeight: () => {
@@ -651,6 +653,62 @@ describe('send.prepare', () => {
       ok: false,
       error: { code: 'fund-first' },
     });
+  });
+
+  it('says plainly that a vesting account cannot send yet', async () => {
+    const s = setup({
+      account: new UnsupportedAccountError('/cosmos.vesting.v1beta1.DelayedVestingAccount'),
+    });
+    const res = await s.call('send.prepare', prepareReq());
+    expect(res).toEqual({
+      ok: false,
+      error: {
+        code: 'vesting-account',
+        message: "This is a vesting account. BeePocket can't send from it yet.",
+      },
+    });
+    expect(res.ok ? null : errorText(res.error, 'BZE')).toBe(
+      "This is a vesting account. BeePocket can't send from it yet.",
+    );
+  });
+
+  it('says another kind of account cannot send yet, not that the network failed', async () => {
+    const s = setup({
+      account: new UnsupportedAccountError('/cosmos.auth.v1beta1.ModuleAccount'),
+    });
+    const res = await s.call('send.prepare', prepareReq());
+    expect(res).toMatchObject({ ok: false, error: { code: 'unsupported-account' } });
+    expect(res.ok ? null : errorText(res.error, 'BZE')).toBe(
+      "BeePocket can't send from this kind of account yet.",
+    );
+  });
+
+  it('keeps the network message when the account lookup fails or answers garbage', async () => {
+    for (const error of [
+      new TransportError('offline'),
+      new HttpStatusError(502, 'https://node'),
+      new UnexpectedResponseError('account.sequence', 'expected an unsigned integer string'),
+    ]) {
+      const res = await setup({ account: error }).call('send.prepare', prepareReq());
+      expect(res).toMatchObject({ ok: false, error: { code: 'network-error' } });
+      expect(res.ok ? null : errorText(res.error, 'BZE')).toBe(
+        'The network did not answer. Try again in a moment.',
+      );
+    }
+  });
+
+  it('signs nothing for a vesting account that was reviewed as a plain one', async () => {
+    const s = setup();
+    const quote = await quoteOf(s);
+    s.control.account = new UnsupportedAccountError(
+      '/cosmos.vesting.v1beta1.ContinuousVestingAccount',
+    );
+    expect(await s.call('send.submit', submitFrom(quote))).toMatchObject({
+      ok: false,
+      error: { code: 'vesting-account' },
+    });
+    expect(s.calls.sign).toBe(0);
+    expect(s.calls.broadcast).toBe(0);
   });
 
   it('does not guess the decimals of a token it cannot read', async () => {

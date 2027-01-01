@@ -7,6 +7,7 @@ import {
   TransportError,
   TxTimeoutError,
   UnexpectedResponseError,
+  UnsupportedAccountError,
 } from './errors';
 import type { Network } from './networks';
 import type { HttpTransport } from './transport';
@@ -150,7 +151,10 @@ export interface ChainClientOptions {
 
 /** Read and broadcast access to a BZE node over REST. */
 export interface ChainClient {
-  /** `null` when the address has never been seen on chain. */
+  /**
+   * `null` when the address has never been seen on chain. An account of another type than
+   * `BaseAccount` (a vesting account, say) is an `UnsupportedAccountError`.
+   */
   account(address: string): Promise<ChainAccount | null>;
   /**
    * In denom order, at most `MAX_BALANCES` of them: a list that long may be cut short
@@ -271,8 +275,7 @@ export class RestChainClient implements ChainClient {
     if (body === null) return null;
     const account = v.object(v.field(v.object(body, '$'), 'account', '$'), 'account');
     const type = v.string(v.field(account, '@type', 'account'), 'account.@type');
-    if (type !== BASE_ACCOUNT)
-      throw new UnexpectedResponseError('account.@type', `unsupported account type ${type}`);
+    if (type !== BASE_ACCOUNT) throw new UnsupportedAccountError(type);
     const pubKey = v.nullable(
       v.field(account, 'pub_key', 'account'),
       'account.pub_key',
