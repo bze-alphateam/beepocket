@@ -19,6 +19,7 @@ import {
   decodeTxRaw,
   simulationTxBytes,
   type ChainClient,
+  type FeeData,
   type Pool,
 } from './index';
 
@@ -68,6 +69,8 @@ function chainWith(
     foreignGasUsed?: bigint;
     failForeign?: Error;
     gasPrice?: string;
+    /** Gas surcharge per denom, 18-decimal fixed point; every other denom has none. */
+    surcharges?: Record<string, bigint>;
   } = {},
 ): ChainClient {
   return stubChain({
@@ -80,6 +83,9 @@ function chainWith(
     }),
     liquidityPools: vi.fn().mockResolvedValue(pools),
     haltedDenoms: vi.fn().mockResolvedValue(options.halted ?? []),
+    denomConfig: vi.fn((denom: string) =>
+      Promise.resolve({ transferFee: 0n, gasSurcharge: options.surcharges?.[denom] ?? 0n }),
+    ),
     simulate: vi.fn((tx: Uint8Array) => {
       const foreign = feeOf(tx).some((c) => !c.startsWith(`${NATIVE}:`));
       if (foreign && options.failForeign) return Promise.reject(options.failForeign);
@@ -118,12 +124,23 @@ describe('FeeEstimator.feeTokenRates', () => {
     expect(rate && (rate.num * 100_000_000n) / rate.den).toBe(500_000n);
   });
 
-  it('is eligible at exactly the liquidity threshold and not one below', async () => {
-    const at = pool(NATIVE, X, MIN_LIQUIDITY, 50_000_000_000n);
-    const below = pool(NATIVE, Y, MIN_LIQUIDITY - 1n, 50_000_000_000n);
-    const rates = await estimator(chainWith([at, below])).feeTokenRates();
+  it('is eligible only above the liquidity threshold: not at it, as the chain refuses it', async () => {
+    const above = pool(NATIVE, X, MIN_LIQUIDITY + 1n, 50_000_000_000n);
+    const at = pool(NATIVE, Y, MIN_LIQUIDITY, 50_000_000_000n);
+    const below = pool(NATIVE, 'factory/bze1abc/uz', MIN_LIQUIDITY - 1n, 50_000_000_000n);
+    const rates = await estimator(chainWith([above, at, below])).feeTokenRates();
     expect(rates.has(X)).toBe(true);
     expect(rates.has(Y)).toBe(false);
+    expect(rates.has('factory/bze1abc/uz')).toBe(false);
+  });
+
+  it('does not offer a token whose pool holds exactly the minimum', async () => {
+    const at = pool(NATIVE, X, MIN_LIQUIDITY, 50_000_000_000n);
+    const result = await estimate(estimator(chainWith([at])), [
+      [NATIVE, 10n ** 9n],
+      [X, 10n ** 9n],
+    ]);
+    expect(result.options.map((o) => o.denom)).toEqual([NATIVE]);
   });
 
   it('reads a pool with the token as base and with the token as quote', async () => {
@@ -168,6 +185,7 @@ describe('FeeEstimator.feeTokenRates', () => {
     ['empty', pool(NATIVE, X, 1_000_000_000_000n, 0n)],
     ['halted', pool(NATIVE, X, 1_000_000_000_000n, 500_000_000_000n, { halted: true })],
     ['too thin', pool(NATIVE, X, MIN_LIQUIDITY - 1n, 500_000_000_000n)],
+    ['at the minimum', pool(NATIVE, X, MIN_LIQUIDITY, 500_000_000_000n)],
   ];
 
   it.each(ineligible)(
@@ -431,7 +449,8 @@ describe('FeeEstimator.estimate', () => {
     expect(token.options).toEqual([{ denom: X, amount: 1n, gasLimit: 2n, gasUsed: 1n }]);
     // the native fee is rounded up before the conversion: gas 3 -> 4 -> 0.04 -> 1 ubze, which
     // at 1 BZE per uY is 1.1 -> 2 uY (one rounding at the end would give 0.044 -> 1)
-    const even = pool(NATIVE, Y, MIN_LIQUIDITY, MIN_LIQUIDITY);
+    // (above the minimum native liquidity: a pool at exactly the minimum is not eligible)
+    const even = pool(NATIVE, Y, 2n * MIN_LIQUIDITY, 2n * MIN_LIQUIDITY);
     const stepwise = await estimate(estimator(chainWith([even], { gasUsed: 3n })), [[Y, 5n]]);
     expect(stepwise.options).toEqual([{ denom: Y, amount: 2n, gasLimit: 4n, gasUsed: 3n }]);
   });
@@ -539,15 +558,146 @@ describe('FeeEstimator.estimate', () => {
   });
 });
 
+describe('gas surcharge', () => {
+  const ONE = 10n ** 18n;
+  const balances: [string, bigint][] = [
+    [NATIVE, 10n ** 9n],
+    [X, 10n ** 9n],
+  ];
+  // 250,000 gas simulated with the fee in X -> limit 300,000. The chain's minimum in X is
+  // ceil(300,000 x 0.01 / 2 x (1 + surcharge)) at 2 BZE per X.
+  const foreignGasUsed = 250_000n;
+
+  it.each([
+    // surcharge, the chain's minimum (by hand), the wallet's fee: 1,500 uX x (1 + s) x 1.1
+    ['0.5', ONE / 2n, 2_250n, 2_475n],
+    ['2', 2n * ONE, 4_500n, 4_950n],
+  ])(
+    'prices a token with surcharge %s at or above the chain minimum',
+    async (_, surcharge, chainMinimum, walletFee) => {
+      const chain = chainWith([deepPool], { foreignGasUsed, surcharges: { [X]: surcharge } });
+      const fees = estimator(chain);
+      const result = await estimate(fees, balances);
+      const x = result.options.find((o) => o.denom === X);
+      expect(x).toEqual({ denom: X, amount: walletFee, gasLimit: 300_000n, gasUsed: 250_000n });
+      expect((x?.amount ?? 0n) >= chainMinimum).toBe(true);
+      // The least fee the chain takes, with no margin, is the chain's own number.
+      expect(minimumFee(await fees.feeData(), X, 300_000n)).toBe(chainMinimum);
+      // The native fee has no surcharge.
+      expect(result.options[0]).toMatchObject({ denom: NATIVE, amount: 2_400n });
+    },
+  );
+
+  it('prices a surcharge above the chain cap of 2 exactly as 2', async () => {
+    for (const surcharge of [2n * ONE + 1n, 50n * ONE]) {
+      const fees = estimator(
+        chainWith([deepPool], { foreignGasUsed, surcharges: { [X]: surcharge } }),
+      );
+      const result = await estimate(fees, balances);
+      expect(result.options.find((o) => o.denom === X)?.amount).toBe(4_950n);
+      expect(minimumFee(await fees.feeData(), X, 300_000n)).toBe(4_500n);
+    }
+  });
+
+  it('rounds the surcharge up, never down', async () => {
+    const data = await estimator(
+      chainWith([deepPool], { surcharges: { [X]: ONE / 2n } }),
+    ).feeData();
+    // 250,001 gas: the chain wants ceil(250,001 x 0.005 x 1.5) = ceil(1,875.0075) = 1,876 uX.
+    expect(minimumFee(data, X, 250_001n)).toBe(1_876n);
+    // A third, as the chain stores it (18 digits): never below ceil(300,000 x 0.005 x 1.333…).
+    const third = await estimator(
+      chainWith([deepPool], { surcharges: { [X]: 333_333_333_333_333_333n } }),
+    ).feeData();
+    expect(minimumFee(third, X, 300_000n)).toBe(2_000n);
+    const pricing = feePricing(third, X);
+    if (!pricing) throw new Error('no pricing');
+    // 1,500 x 1.333333333333333333 x 1.1 = 2,199.99… -> 2,200.
+    expect(feeAt(pricing, 300_000n)).toBe(2_200n);
+  });
+
+  it('applies the surcharge to every gas price pick', async () => {
+    const data = await estimator(chainWith([deepPool], { surcharges: { [X]: ONE } })).feeData();
+    const pricing = feePricing(data, X);
+    if (!pricing) throw new Error('no pricing');
+    // 7,500 ubze at x3 -> 3,750 uX -> x2 surcharge -> 7,500 -> 8,250 with the margin.
+    expect(feeAt(pricing, 250_000n, 3n)).toBe(8_250n);
+  });
+
+  it('gives today’s numbers for a surcharge of 0 and for a node without configs', async () => {
+    const zero = chainWith([deepPool], { foreignGasUsed, surcharges: { [X]: 0n } });
+    const none = chainWith([deepPool], { foreignGasUsed });
+    vi.mocked(none.denomConfig).mockResolvedValue({ transferFee: 0n, gasSurcharge: 0n });
+    for (const chain of [zero, none]) {
+      const fees = estimator(chain);
+      const result = await estimate(fees, balances);
+      expect(result.options).toEqual([
+        { denom: NATIVE, amount: 2_400n, gasLimit: 240_000n, gasUsed: 200_000n },
+        { denom: X, amount: 1_650n, gasLimit: 300_000n, gasUsed: 250_000n },
+      ]);
+      const data = await fees.feeData();
+      expect(minimumFee(data, X, 300_000n)).toBe(1_500n);
+      expect(feePricing(data, X)).not.toHaveProperty('surcharge');
+    }
+  });
+
+  it('reads the config of each eligible token only, side by side', async () => {
+    const thin = pool(NATIVE, Y, MIN_LIQUIDITY, 50_000_000_000n);
+    const chain = chainWith([deepPool, thin]);
+    await estimator(chain).feeData();
+    expect(vi.mocked(chain.denomConfig).mock.calls.map(([d]) => d)).toEqual([X]);
+  });
+
+  it('keeps the surcharge on a fee data that a test or a caller builds by hand', () => {
+    const data: FeeData = {
+      nativeDenom: NATIVE,
+      rates: new Map([
+        [NATIVE, { num: 1n, den: 100n }],
+        [X, { num: 1n, den: 200n }],
+      ]),
+      surcharges: new Map([[X, { num: 1n, den: 2n }]]),
+    };
+    expect(minimumFee(data, X, 300_000n)).toBe(2_250n);
+    expect(minimumFee(data, NATIVE, 300_000n)).toBe(3_000n);
+  });
+});
+
 describe('FeeEstimator cache', () => {
   it('stores the rates for five minutes and serves them without the chain', async () => {
     const chain = chainWith([deepPool]);
     const cache = new MemoryCache();
     const fees = estimator(chain, { cache });
     const first = await fees.feeTokenRates();
-    expect(cache.ttls.get('fees:rates:v2')).toBe(FEE_TTL_MS);
+    expect(cache.ttls.get('fees:rates:v3')).toBe(FEE_TTL_MS);
     expect(await fees.feeTokenRates()).toEqual(first);
     expect(chain.liquidityPools).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the surcharge in the cache: a cached fee is the fee the chain would price', async () => {
+    const chain = chainWith([deepPool], { surcharges: { [X]: 10n ** 18n / 2n } });
+    const cache = new MemoryCache();
+    const clock = new FakeClock();
+    const fresh = await new FeeEstimator(chain, clock, { cache }).feeData();
+    const cached = await new FeeEstimator(chain, clock, { cache }).feeData();
+    expect(chain.liquidityPools).toHaveBeenCalledTimes(1);
+    expect(cached).toEqual(fresh);
+    expect(minimumFee(cached, X, 300_000n)).toBe(2_250n);
+  });
+
+  it('never reads an entry stored under the older key, which had no surcharge', async () => {
+    const chain = chainWith([deepPool], { surcharges: { [X]: 10n ** 18n } });
+    const cache = new MemoryCache();
+    cache.store.set('fees:rates:v2', {
+      fetchedAt: 1_000_000,
+      nativeDenom: NATIVE,
+      rates: [
+        [NATIVE, '1', '100'],
+        [X, '1', '200'],
+      ],
+    });
+    const data = await estimator(chain, { cache }).feeData();
+    expect(chain.liquidityPools).toHaveBeenCalledTimes(1);
+    expect(minimumFee(data, X, 300_000n)).toBe(3_000n);
   });
 
   it('shares nothing between key prefixes', async () => {
@@ -573,22 +723,41 @@ describe('FeeEstimator cache', () => {
     ['junk', 'oops'],
     [
       'an entry from the future',
-      { fetchedAt: 9e15, nativeDenom: NATIVE, rates: [[NATIVE, '1', '100']] },
+      { fetchedAt: 9e15, nativeDenom: NATIVE, rates: [[NATIVE, '1', '100', '0', '1']] },
     ],
     [
       'a zero denominator',
-      { fetchedAt: 1_000_000, nativeDenom: NATIVE, rates: [[NATIVE, '1', '0']] },
+      { fetchedAt: 1_000_000, nativeDenom: NATIVE, rates: [[NATIVE, '1', '0', '0', '1']] },
     ],
     [
       'a negative numerator',
-      { fetchedAt: 1_000_000, nativeDenom: NATIVE, rates: [[NATIVE, '-1', '1']] },
+      { fetchedAt: 1_000_000, nativeDenom: NATIVE, rates: [[NATIVE, '-1', '1', '0', '1']] },
     ],
     ['no native rate', { fetchedAt: 1_000_000, nativeDenom: NATIVE, rates: [] }],
     ['a malformed row', { fetchedAt: 1_000_000, nativeDenom: NATIVE, rates: [[NATIVE]] }],
+    [
+      'a row without a surcharge (the older shape)',
+      { fetchedAt: 1_000_000, nativeDenom: NATIVE, rates: [[NATIVE, '1', '100']] },
+    ],
+    [
+      'a surcharge above the chain cap of 2',
+      {
+        fetchedAt: 1_000_000,
+        nativeDenom: NATIVE,
+        rates: [
+          [NATIVE, '1', '100', '0', '1'],
+          [X, '1', '200', '2000000000000000001', '1000000000000000000'],
+        ],
+      },
+    ],
+    [
+      'a surcharge with a zero denominator',
+      { fetchedAt: 1_000_000, nativeDenom: NATIVE, rates: [[NATIVE, '1', '100', '1', '0']] },
+    ],
   ])('ignores a cache entry that is %s', async (_, entry) => {
     const chain = chainWith([]);
     const cache = new MemoryCache();
-    cache.store.set('fees:rates:v2', entry);
+    cache.store.set('fees:rates:v3', entry);
     const rates = await estimator(chain, { cache }).feeTokenRates();
     expect(rates.has(NATIVE)).toBe(true);
     expect(chain.feeParams).toHaveBeenCalledTimes(1);

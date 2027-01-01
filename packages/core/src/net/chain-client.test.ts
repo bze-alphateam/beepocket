@@ -5,6 +5,8 @@ import balancesPage1 from '../../test/fixtures/rest/mainnet/balances-page1.json'
 import balancesPage2 from '../../test/fixtures/rest/mainnet/balances-page2.json';
 import broadcastError from '../../test/fixtures/rest/mainnet/broadcast-error.json';
 import brandingMissing from '../../test/fixtures/rest/mainnet/denom-branding-missing.json';
+import denomConfigMain from '../../test/fixtures/rest/mainnet/denom-config.json';
+import denomConfigOld from '../../test/fixtures/rest/mainnet/denom-config-not-implemented.json';
 import marketOrderMain from '../../test/fixtures/rest/mainnet/market-order.json';
 import marketOrderMissing from '../../test/fixtures/rest/mainnet/market-order-missing.json';
 import marketsMain from '../../test/fixtures/rest/mainnet/markets.json';
@@ -32,6 +34,7 @@ import {
   HttpStatusError,
   MAINNET,
   MAX_BALANCES,
+  NO_DENOM_CONFIG,
   RestChainClient,
   SimulationError,
   TESTNET,
@@ -342,6 +345,85 @@ describe('RestChainClient.denomBranding', () => {
       ),
     ).rejects.toThrow(expect.objectContaining({ path: 'branding.dark.primary' }) as Error);
   });
+});
+
+describe('RestChainClient.denomConfig', () => {
+  const VDL = 'factory/bze13gzq40che93tgfm9kzmkpjamah5nj0j73pyhqk/uvdl';
+
+  it('reads the v8.3.0 answer: snake_case ratios, zeros when unset', async () => {
+    const t = mainnet().replay(f(denomConfigMain));
+    expect(await new RestChainClient(t, MAINNET).denomConfig(VDL)).toEqual({
+      transferFee: 0n,
+      gasSurcharge: 0n,
+    });
+  });
+
+  it('parses the ratios as 18-decimal fixed point', async () => {
+    const body = structuredClone(denomConfigMain.body);
+    body.config.transfer_fee = '0.010000000000000000';
+    body.config.gas_surcharge = '1.5';
+    const t = mainnet().on('GET', denomConfigMain.path, json(200, body));
+    expect(await new RestChainClient(t, MAINNET).denomConfig(VDL)).toEqual({
+      transferFee: 10_000_000_000_000_000n,
+      gasSurcharge: 1_500_000_000_000_000_000n,
+    });
+  });
+
+  it.each(['2.000000000000000001', '50.000000000000000000', '99999999999999999999'])(
+    'reads a surcharge of %s as the chain cap of 2',
+    async (surcharge) => {
+      const body = structuredClone(denomConfigMain.body);
+      body.config.gas_surcharge = surcharge;
+      const t = mainnet().on('GET', denomConfigMain.path, json(200, body));
+      expect((await new RestChainClient(t, MAINNET).denomConfig(VDL)).gasSurcharge).toBe(
+        2_000_000_000_000_000_000n,
+      );
+    },
+  );
+
+  it('keeps a surcharge of exactly 2', async () => {
+    const body = structuredClone(denomConfigMain.body);
+    body.config.gas_surcharge = '2.000000000000000000';
+    const t = mainnet().on('GET', denomConfigMain.path, json(200, body));
+    expect((await new RestChainClient(t, MAINNET).denomConfig(VDL)).gasSurcharge).toBe(
+      2_000_000_000_000_000_000n,
+    );
+  });
+
+  it('is no config on a node before v8.3.0 (501 Not Implemented)', async () => {
+    const t = mainnet().replay(f(denomConfigOld));
+    expect(await new RestChainClient(t, MAINNET).denomConfig(VDL)).toEqual(NO_DENOM_CONFIG);
+    expect(t.requests).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      'a failed connection',
+      () => {
+        throw new TransportError('timed out');
+      },
+    ],
+    ['a gateway error', () => ({ status: 502, body: '<html>' })],
+    ['a missing config', () => json(404, { code: 5, message: 'not found', details: [] })],
+    ['a body that is not JSON', () => ({ status: 200, body: 'oops' })],
+    ['a malformed ratio', () => json(200, { config: { transfer_fee: '0', gas_surcharge: '-1' } })],
+    [
+      'too many decimals',
+      () => json(200, { config: { transfer_fee: '0', gas_surcharge: `0.${'1'.repeat(19)}` } }),
+    ],
+  ])('is no config on %s', async (_, answer) => {
+    const t = mainnet().on('GET', denomConfigMain.path, answer);
+    expect(await new RestChainClient(t, MAINNET).denomConfig(VDL)).toEqual(NO_DENOM_CONFIG);
+  });
+
+  it.each(['ubze', 'ibc/ABCDEF', 'ulp_1'])(
+    'asks nothing for %s, which is no factory token',
+    async (denom) => {
+      const t = mainnet();
+      expect(await new RestChainClient(t, MAINNET).denomConfig(denom)).toEqual(NO_DENOM_CONFIG);
+      expect(t.requests).toHaveLength(0);
+    },
+  );
 });
 
 describe('RestChainClient params', () => {

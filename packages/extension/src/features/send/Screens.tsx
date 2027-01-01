@@ -139,8 +139,17 @@ export type Outcome =
   | { kind: 'success'; txHash: string; explorerUrl: string }
   /** `lost`: the broadcast's outcome is unknown; it may or may not reach the chain. */
   | { kind: 'unconfirmed'; txHash: string; explorerUrl: string | null; lost: boolean }
-  /** `txHash` when the chain included it and it failed there (the fee was taken). */
-  | { kind: 'failed'; message: string | null; txHash?: string; explorerUrl?: string };
+  /**
+   * `txHash` when the chain included it and it failed there (the fee was taken). `reason`: plain
+   * words for a node refusal that has them; `message` then stays the node's own text.
+   */
+  | {
+      kind: 'failed';
+      message: string | null;
+      reason?: string;
+      txHash?: string;
+      explorerUrl?: string;
+    };
 
 /** `W-Success`, `W-Success-PAGE`, `W-Failed`, `W-Failed-GUILD` and the "still pending" case. */
 export function ResultScreen(props: {
@@ -205,6 +214,7 @@ export function ResultScreen(props: {
         )
       }
     >
+      {failed && outcome.reason !== undefined && <Banner tone="red">{outcome.reason}</Banner>}
       {failed && outcome.message !== null && (
         <div class="bp-send-error" role="alert">
           <strong>{t('send.failed.node')}</strong>

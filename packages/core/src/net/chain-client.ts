@@ -64,6 +64,26 @@ export interface TradebinParams {
   marketTakerFee?: CoinAmount;
 }
 
+/**
+ * A factory token's own settings (chain v8.3.0 and later). Ratios are 18-decimal fixed point:
+ * `10^18` is 1, so a surcharge of 0.5 is `500000000000000000n`.
+ */
+export interface DenomConfig {
+  /** Part of every transfer the chain takes. */
+  transferFee: bigint;
+  /** When the token pays the network fee, its minimum gas price is multiplied by 1 + this. */
+  gasSurcharge: bigint;
+}
+
+/** 1 in the 18-decimal fixed point of `DenomConfig`. */
+export const DENOM_CONFIG_ONE = 10n ** 18n;
+
+/** The chain caps a gas surcharge at 2: a node reporting more is read as 2. */
+export const MAX_GAS_SURCHARGE = 2n * DENOM_CONFIG_ONE;
+
+/** A token with no config, or read from a node that does not know configs: nothing extra. */
+export const NO_DENOM_CONFIG: DenomConfig = { transferFee: 0n, gasSurcharge: 0n };
+
 export interface TokenFactoryParams {
   /** Paid for a new token; absent when the node does not report a readable one. */
   createDenomFee?: CoinAmount;
@@ -147,6 +167,12 @@ export interface ChainClient {
   feeParams(): Promise<FeeParams>;
   tradebinParams(): Promise<TradebinParams>;
   tokenFactoryParams(): Promise<TokenFactoryParams>;
+  /**
+   * A factory token's config. Never throws: a denom that is not a factory token gets
+   * `NO_DENOM_CONFIG` without a request, and so does any failure (a node before v8.3.0 answers
+   * 501), which is how those nodes price fees.
+   */
+  denomConfig(denom: string): Promise<DenomConfig>;
   liquidityPools(): Promise<Pool[]>;
   haltedDenoms(): Promise<string[]>;
   markets(): Promise<Market[]>;
@@ -195,6 +221,23 @@ export async function withBalancesOf(
   return filled;
 }
 const GRPC_NOT_FOUND = 5;
+const FACTORY_PREFIX = 'factory/';
+const FIXED_POINT_DIGITS = 18;
+const FIXED_POINT = /^(\d{1,20})(?:\.(\d{1,18}))?$/;
+
+/** A gas surcharge no higher than the chain allows, so a node cannot inflate every fee. */
+function capped(surcharge: bigint): bigint {
+  return surcharge > MAX_GAS_SURCHARGE ? MAX_GAS_SURCHARGE : surcharge;
+}
+
+/** `"0.500000000000000000"` as 18-decimal fixed point, exactly; anything else is an error. */
+function fixedPoint(raw: unknown, path: string): bigint {
+  const text = v.string(raw, path);
+  const match = FIXED_POINT.exec(text);
+  if (!match) throw new UnexpectedResponseError(path, 'expected a non-negative decimal');
+  const [, whole = '', fraction = ''] = match;
+  return BigInt(whole + fraction.padEnd(FIXED_POINT_DIGITS, '0'));
+}
 
 /** `{ [key]: coin }` for a readable `{ denom, amount }` param, `{}` for anything else. */
 function paramCoin<K extends string>(
@@ -393,6 +436,28 @@ export class RestChainClient implements ChainClient {
     const params = v.object(v.field(v.object(body, '$'), 'params', '$'), 'params');
     const fee = paramCoin(params, 'create_denom_fee').create_denom_fee;
     return fee ? { createDenomFee: fee } : {};
+  }
+
+  async denomConfig(denom: string): Promise<DenomConfig> {
+    if (!denom.startsWith(FACTORY_PREFIX)) return NO_DENOM_CONFIG;
+    try {
+      const body = await this.getJson(
+        `/bze/tokenfactory/denom_config?denom=${encodeURIComponent(denom)}`,
+        true,
+      );
+      if (body === null) return NO_DENOM_CONFIG;
+      const config = v.object(v.field(v.object(body, '$'), 'config', '$'), 'config');
+      return {
+        transferFee: fixedPoint(v.field(config, 'transfer_fee', 'config'), 'config.transfer_fee'),
+        gasSurcharge: capped(
+          fixedPoint(v.field(config, 'gas_surcharge', 'config'), 'config.gas_surcharge'),
+        ),
+      };
+    } catch {
+      // A node before v8.3.0 answers 501 and has no surcharge; any other failure is read the
+      // same way, as the chain's rule before configs existed.
+      return NO_DENOM_CONFIG;
+    }
   }
 
   liquidityPools(): Promise<Pool[]> {

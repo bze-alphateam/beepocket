@@ -474,6 +474,45 @@ describe('result', () => {
     expect(host.querySelector('.bp-send-hero')).not.toBeNull();
   });
 
+  it.each([
+    [
+      'Outflow exceeds quota - Net Outflow: 1000, Channel Value: 5000, Threshold: 10%: quota exceeded',
+      'This transfer is over the daily limit for this route. Try a smaller amount or try again later.',
+    ],
+    [
+      'denom ufoo is blacklisted: denom is blacklisted',
+      'Transfers of this token to other chains are stopped.',
+    ],
+    [
+      'channel channel-3: ibc transfers on this channel are stopped',
+      'Transfers on this route are stopped.',
+    ],
+    [
+      'circuit breaker disables execution of this message: /cosmos.bank.v1beta1.MsgSend',
+      'This action is paused on BeeZee for now. Please try again later.',
+    ],
+  ])('shows plain words for %s, with the node text kept as its message', async (log, words) => {
+    const { host } = setup({ 'send.submit': () => fail('tx-rejected', log) });
+    await toReview(host);
+    await press(host, 'Confirm and send');
+    expect(host.textContent).toContain('Send failed');
+    expect(host.textContent).toContain(words);
+    expect(host.querySelector('.bp-send-error')?.textContent).toContain(log);
+  });
+
+  it('shows plain words for a refusal found once the transaction was included', async () => {
+    const log = 'circuit breaker disables execution of this message: /cosmos.bank.v1beta1.MsgSend';
+    const { host } = setup({
+      'send.status': () => ok({ status: 'failed', message: log, explorerUrl: null }),
+    });
+    await toReview(host);
+    await press(host, 'Confirm and send');
+    expect(host.textContent).toContain(
+      'This action is paused on BeeZee for now. Please try again later.',
+    );
+    expect(host.querySelector('.bp-send-error')?.textContent).toContain(log);
+  });
+
   it('reports a transaction that failed on chain, with its hash and the fee it cost', async () => {
     const { host, writeText } = setup({
       'send.status': () =>

@@ -1,0 +1,10 @@
+{
+  "method": "GET",
+  "path": "/bze/tokenfactory/denom_config?denom=factory%2Fbze13gzq40che93tgfm9kzmkpjamah5nj0j73pyhqk%2Fuvdl",
+  "status": 501,
+  "body": {
+    "code": 12,
+    "message": "Not Implemented",
+    "details": []
+  }
+}

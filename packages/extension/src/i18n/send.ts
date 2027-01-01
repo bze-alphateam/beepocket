@@ -127,4 +127,9 @@ export const send = {
   'send.error.keyMismatch':
     "This address's key on the network is not the wallet's. Nothing was sent.",
   'send.error.locked': 'The wallet is locked.',
+  'send.error.quotaExceeded':
+    'This transfer is over the daily limit for this route. Try a smaller amount or try again later.',
+  'send.error.denomBlocked': 'Transfers of this token to other chains are stopped.',
+  'send.error.channelStopped': 'Transfers on this route are stopped.',
+  'send.error.messagePaused': 'This action is paused on BeeZee for now. Please try again later.',
 } as const;

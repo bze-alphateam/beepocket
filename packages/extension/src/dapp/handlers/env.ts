@@ -8,6 +8,7 @@ import {
   type Network,
   type TokenInfo,
 } from '@beepocket/core';
+import { refusalText } from '../../features/send/format';
 import type { Outcome } from '../types';
 import { refuse } from '../types';
 import { DappErrorCodes } from '../wire';
@@ -78,6 +79,12 @@ export async function guarded<T>(
   }
 }
 
-/** A simulation the node would not take is the node's own words to the page. */
+/**
+ * What the page hears for the node's own text: plain words for a refusal that has them (a rate
+ * limit, a closed route, a paused action), else the node's words as they are.
+ */
+export const nodeWords = (nodeText: string): string => refusalText(nodeText) ?? nodeText;
+
+/** A simulation the node would not take is the node's own words to the page (`nodeWords`). */
 export const simulationMessage = (e: unknown): string | null =>
-  e instanceof SimulationError ? e.message : null;
+  e instanceof SimulationError ? nodeWords(e.message) : null;
