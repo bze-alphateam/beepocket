@@ -1,0 +1,308 @@
+/* Token home (W-Home-*). Colours come from the --bp-* variables of the theme engine. */
+.bp-home {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 0 16px 16px;
+}
+
+.bp-home-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  height: 100%;
+  padding: 16px;
+}
+
+/* The total card: caption, amount + symbol, where it is held. */
+.bp-home-balance {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bp-home-caption {
+  color: var(--bp-faint);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.bp-home-balance h1 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  margin: 0;
+}
+
+.bp-home-total {
+  font-size: 34px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.bp-home-balance h1 small {
+  color: var(--bp-muted);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.bp-home-balance p,
+.bp-home-note {
+  margin: 0;
+  color: var(--bp-muted);
+  font-size: 12px;
+}
+
+.bp-home-note {
+  font-size: 13px;
+}
+
+/* Segmented tabs on the left, the round + on the right. */
+.bp-home-tabs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  margin: 0 -16px 0 0;
+  padding: 8px 6px 4px 0;
+}
+
+.bp-home-addresses {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bp-home-fold {
+  align-self: center;
+  min-height: 40px;
+}
+
+.bp-home-fold-open > .bp-icon:last-child {
+  transform: rotate(180deg);
+}
+
+.bp-home-empty {
+  margin: 0 0 8px;
+  padding: 12px;
+  border: 1px dashed var(--bp-soft-line);
+  border-radius: 12px;
+  background: var(--bp-soft);
+}
+
+.bp-home-empty p {
+  margin: 4px 0 0;
+  color: var(--bp-muted);
+  font-size: 13px;
+}
+
+/* Address sheets (W-Rename, W-AddAddress). */
+.bp-home-sheet-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bp-home-full-address {
+  margin: 0;
+  color: var(--bp-muted);
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.bp-home-new-address {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--bp-line);
+  border-radius: 12px;
+  background: var(--bp-inset);
+  color: var(--bp-text-soft);
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.bp-home-sheet-wait {
+  display: flex;
+  justify-content: center;
+  padding: 24px 0;
+}
+
+/* Token switcher (W-Switcher). */
+.bp-home-switcher {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bp-home-switcher > .bp-list-group + .bp-list-group {
+  margin-top: 4px;
+}
+
+.bp-home-switcher-hint {
+  margin: 0;
+  color: var(--bp-faint);
+  font-size: 12px;
+  text-align: center;
+}
+
+/* Activity tab (W-Activity-*): FeedRow content, footers, and the filter sheet. */
+.bp-act {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bp-act-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bp-act-list > li {
+  display: flex;
+  flex-direction: column;
+}
+
+.bp-act-address {
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+/* The own label keeps its width (up to a cap); only the counterparty truncates, as on the board. */
+.bp-act-addr-label {
+  flex-shrink: 0;
+  max-width: 60%;
+  overflow: hidden;
+  color: var(--bp-text-soft);
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+
+.bp-act-arrow {
+  flex: none;
+  color: var(--bp-faint);
+}
+
+.bp-act-cp {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  /* Names come from Scan: whatever direction they run in stays inside them. */
+  unicode-bidi: isolate;
+}
+
+.bp-act-cp[data-mono] {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+.bp-act-asset {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.bp-act-amount {
+  min-width: 0;
+  color: var(--bp-ok-text);
+  overflow-wrap: anywhere;
+}
+
+.bp-act-amount[data-negative] {
+  color: var(--bp-text);
+}
+
+.bp-act-symbol {
+  flex: none;
+  max-width: 96px;
+  overflow: hidden;
+  color: var(--bp-muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bp-act-symbol > bdi {
+  unicode-bidi: isolate;
+}
+
+/* A look-alike shows its marker in full; the symbol itself stays short. */
+.bp-act-symbol[data-lookalike] {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  max-width: none;
+}
+
+.bp-act-symbol[data-lookalike] > bdi {
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bp-act-symbol[data-unknown] {
+  color: var(--bp-faint);
+  font-weight: 500;
+}
+
+.bp-act-card[data-failed] .bp-act-asset {
+  text-decoration: line-through;
+}
+
+.bp-act-card[data-failed] .bp-act-amount,
+.bp-act-card[data-failed] .bp-act-symbol {
+  color: var(--bp-faint);
+}
+
+.bp-act-more {
+  width: 100%;
+  margin-top: 4px;
+}
+
+.bp-act-foot {
+  align-self: center;
+  margin: 0;
+  padding-top: 4px;
+  color: var(--bp-faint);
+  font-size: 11px;
+  text-align: center;
+}
+
+.bp-act-error,
+.bp-act-end {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+/* The filter chip's sheet sits in the tabs row; it still covers the whole frame. */
+.bp-home:has(.bp-sheet-root),
+.bp-body:has(> .bp-home .bp-sheet-root) {
+  position: static;
+}
+
+/* The connected site in the tab the popup opened over: what it sees, Change, Disconnect. */
+.bp-home-site {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 10px;
+}

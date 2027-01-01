@@ -2,7 +2,9 @@ node_modules/
 dist/
 coverage/
 *.zip
+bundle-meta.json
 playwright-report/
 test-results/
 .DS_Store
 *.log
+screens-out/

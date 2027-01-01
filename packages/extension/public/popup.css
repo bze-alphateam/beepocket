@@ -1,25 +1,152 @@
-body {
-  margin: 0;
-  width: 320px;
-  min-height: 200px;
-  font-family: system-ui, sans-serif;
-  background: #0b0f0d;
-  color: #e8f5ec;
-}
+/* Screen layout of the shell, settings and lock. The kit lives in ui.css. */
 
-.app {
+.bp-splash {
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 8px;
-  padding: 24px;
+  height: 100%;
 }
 
-.app h1 {
-  margin: 0;
+.bp-splash h1 {
   font-size: 20px;
 }
 
-.app small {
-  color: #3dd07a;
+.bp-splash small {
+  color: var(--bp-accent-text, #3dd07a);
+}
+
+/* Settings pages: one frame, so the title, the scrolling rows and the footer never move. */
+.bp-settings-page {
+  min-height: 100%;
+}
+
+.bp-settings-list,
+.bp-settings-page > .bp-settings-reveal,
+.bp-settings-page > .bp-book,
+.bp-settings-page > .bp-lock-form {
+  padding: 0 16px 16px;
+}
+
+.bp-settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* A sheet opened on a Settings page (dropdown, contact form) covers the whole frame. */
+.bp-body:has(> .bp-settings-page .bp-sheet-root) {
+  position: static;
+}
+
+.bp-settings-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-height: 40px;
+  justify-content: center;
+  padding: 8px 0 12px;
+  color: var(--bp-faint);
+  font-size: 12px;
+}
+
+.bp-settings-footer-line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.bp-settings-footer-line > .bp-logo {
+  flex: none;
+}
+
+.bp-settings-reveal {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Settings › Preferred tokens: the onboarding picker under a screen header. */
+.bp-settings-tokens {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0 16px 16px;
+}
+
+.bp-settings-landing {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bp-lock {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  padding: 0 20px 20px;
+}
+
+.bp-lock-hero {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  text-align: center;
+}
+
+.bp-lock-mark {
+  display: flex;
+  filter: drop-shadow(var(--bp-mark-shadow));
+}
+
+.bp-lock-hero h1 {
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.bp-lock-sub {
+  color: var(--bp-muted);
+  font-size: 14px;
+}
+
+.bp-lock > .bp-lock-waiting,
+.bp-lock > .bp-banner {
+  margin-bottom: 14px;
+}
+
+.bp-lock > .bp-spinner {
+  align-self: center;
+}
+
+.bp-lock-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bp-lock-form-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: -2px;
+  color: var(--bp-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.bp-lock-forgot {
+  margin-top: 10px;
+}
+
+.bp-lock-warning {
+  color: var(--bp-faint);
+  font-size: 11px;
+  text-align: center;
 }

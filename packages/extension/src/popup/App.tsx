@@ -1,11 +1,17 @@
-import { version } from '@beepocket/core';
+import { initialRoute, routeTable, type AppRoute } from '../features';
+import { StateSupervisor } from '../features/lock';
+import { Router } from './router';
 
-export function App() {
+export interface AppProps {
+  initial?: AppRoute;
+}
+
+export function App({ initial = initialRoute }: AppProps) {
+  // The request window follows the lock state itself; the popup's supervisor would send it home.
+  const supervised = initial.name !== 'dapp.request';
   return (
-    <main class="app">
-      <img src="icons/icon-48.png" width="48" height="48" alt="" />
-      <h1>BeePocket</h1>
-      <small>v{version}</small>
-    </main>
+    <Router<AppRoute> table={routeTable} initial={initial}>
+      {supervised && <StateSupervisor />}
+    </Router>
   );
 }

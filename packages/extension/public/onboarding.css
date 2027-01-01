@@ -1,0 +1,144 @@
+/* First-run flow layout. Every control is a kit component; colours come from --bp-* variables. */
+
+/* Welcome (Ob-Welcome): the lockup and tagline centred, the actions at the bottom. */
+.ob-welcome {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 0 20px 20px;
+}
+
+.ob-welcome-back {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+}
+
+.ob-welcome-hero {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  text-align: center;
+}
+
+.ob-welcome-mark {
+  display: flex;
+  filter: drop-shadow(var(--bp-mark-shadow));
+}
+
+.ob-welcome-tagline {
+  max-width: 270px;
+  color: var(--bp-muted);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.ob-welcome-link {
+  margin-bottom: 16px;
+}
+
+.ob-welcome-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ob-welcome-note {
+  padding-top: 8px;
+  color: var(--bp-faint);
+  font-size: 12px;
+  text-align: center;
+}
+
+/* A step after Welcome: the title block, then the board's blocks at its own spacing. */
+.ob-step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 0 16px 16px;
+}
+
+.ob-gap-12 {
+  gap: 12px;
+}
+
+.ob-gap-14 {
+  gap: 14px;
+}
+
+.ob-gap-16 {
+  gap: 16px;
+}
+
+.ob-title {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ob-title h1 {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.ob-title p {
+  color: var(--bp-muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.ob-wait {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--bp-muted);
+  font-size: 13px;
+}
+
+/* Ob-Phrase: the copy chip sits under the grid, at its start. */
+.ob-copy {
+  align-self: flex-start;
+}
+
+/* Ob-Import: the length control left, the Paste button right. */
+.ob-import-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ob-import-bar > .bp-btn-ghost {
+  min-height: 36px;
+  height: 36px;
+  padding: 0 10px;
+}
+
+.ob-form,
+.ob-code {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ob-code {
+  gap: 8px;
+}
+
+/* The Paste text button fills the code field's height. */
+.ob-code .bp-field-box > .bp-btn-ghost {
+  align-self: stretch;
+  min-height: 0;
+  height: auto;
+}
+
+.ob-tokens {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}

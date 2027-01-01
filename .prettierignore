@@ -1,6 +1,9 @@
 pnpm-lock.yaml
 dist/
+bundle-meta.json
 coverage/
 node_modules/
 playwright-report/
 test-results/
+packages/core/src/proto/
+packages/core/test/fixtures/

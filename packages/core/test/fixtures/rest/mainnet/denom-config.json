@@ -1,0 +1,12 @@
+{
+  "method": "GET",
+  "path": "/bze/tokenfactory/denom_config?denom=factory%2Fbze13gzq40che93tgfm9kzmkpjamah5nj0j73pyhqk%2Fuvdl",
+  "status": 200,
+  "body": {
+    "config": {
+      "community_pool": "",
+      "transfer_fee": "0.000000000000000000",
+      "gas_surcharge": "0.000000000000000000"
+    }
+  }
+}

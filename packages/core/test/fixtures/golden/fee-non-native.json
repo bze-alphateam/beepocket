@@ -1,0 +1,35 @@
+{
+  "accountNumber": "7",
+  "authInfoBytes": "ClAKRgofL2Nvc21vcy5jcnlwdG8uc2VjcDI1NmsxLlB1YktleRIjCiECumaoTPeDmvFyoT5/yfXnAIy4vKFYX487r7MDnto8H90SBAoCCAEYAxJFCj8KN2ZhY3RvcnkvYnplMTNnenE0MGNoZTkzdGdmbTlrem1rcGphbWFoNW5qMGo3M3B5aHFrL3V2ZGwSBDc4NTgQ4KcS",
+  "bodyBytes": "CokBChwvY29zbW9zLmJhbmsudjFiZXRhMS5Nc2dTZW5kEmkKKmJ6ZTFyNXY1c3JkYTd4ZnRoM2huMnMyNnR4dnJjcm50bGRqdXgwdHM5ZxIqYnplMXZ0YWQ4NjgwdmhkZnF2eHgwZjJ5YXhhNmFnZHlsZWxtOTJzbTZwGg8KBHViemUSBzEwMDAwMDA=",
+  "chainId": "beezee-1",
+  "description": "bank send with the fee paid in a factory denom",
+  "fee": [
+    {
+      "amount": "7858",
+      "denom": "factory/bze13gzq40che93tgfm9kzmkpjamah5nj0j73pyhqk/uvdl"
+    }
+  ],
+  "gasLimit": "300000",
+  "memo": "",
+  "messages": [
+    {
+      "amount": [
+        {
+          "amount": "1000000",
+          "denom": "ubze"
+        }
+      ],
+      "fromAddress": "bze1r5v5srda7xfth3hn2s26txvrcrntldjux0ts9g",
+      "toAddress": "bze1vtad8680vhdfqvxx0f2yaxa6agdylelm92sm6p",
+      "typeUrl": "/cosmos.bank.v1beta1.MsgSend"
+    }
+  ],
+  "name": "fee-non-native",
+  "pubKey": "ArpmqEz3g5rxcqE+f8n15wCMuLyhWF+PO6+zA57aPB/d",
+  "sequence": "3",
+  "signature": "hKtNIk3wjWm36gdMUdioVCi47es8tG12hJh65RcnXI44KEyf6K5wGfsTNOjzH+dAnVbGyqOzsxC0nXyWsfspDQ==",
+  "signer": "bze1r5v5srda7xfth3hn2s26txvrcrntldjux0ts9g",
+  "signerIndex": 0,
+  "txRaw": "CowBCokBChwvY29zbW9zLmJhbmsudjFiZXRhMS5Nc2dTZW5kEmkKKmJ6ZTFyNXY1c3JkYTd4ZnRoM2huMnMyNnR4dnJjcm50bGRqdXgwdHM5ZxIqYnplMXZ0YWQ4NjgwdmhkZnF2eHgwZjJ5YXhhNmFnZHlsZWxtOTJzbTZwGg8KBHViemUSBzEwMDAwMDASmQEKUApGCh8vY29zbW9zLmNyeXB0by5zZWNwMjU2azEuUHViS2V5EiMKIQK6ZqhM94Oa8XKhPn/J9ecAjLi8oVhfjzuvswOe2jwf3RIECgIIARgDEkUKPwo3ZmFjdG9yeS9iemUxM2d6cTQwY2hlOTN0Z2ZtOWt6bWtwamFtYWg1bmowajczcHlocWsvdXZkbBIENzg1OBDgpxIaQISrTSJN8I1pt+oHTFHYqFQouO3rPLRtdoSYeuUXJ1yOOChMn+iucBn7EzTo8x/nQJ1Wxsqjs7MQtJ18lrH7KQ0="
+}
