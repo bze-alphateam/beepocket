@@ -1501,6 +1501,17 @@ describe('memo', () => {
     expect(other.calls.sign).toBe(0);
   });
 
+  it('simulates every pass of a max send with the memo, and signs it', async () => {
+    // The fee is paid in the sent token, so max is simulated again with the settled amount.
+    const s = setup({ balances: { ubze: 5_000_000n } });
+    const quote = await quoteOf(s, { amount: '', max: true, memo: 'Deposit 1049' });
+    expect(s.simulatedMemos.length).toBeGreaterThanOrEqual(2);
+    expect(quote.memo).toBe('Deposit 1049');
+    expect(await s.call('send.submit', submitFrom(quote))).toMatchObject({ ok: true });
+    expect(new Set(s.simulatedMemos)).toEqual(new Set(['Deposit 1049']));
+    expect(sentMemo(s)).toBe('Deposit 1049');
+  });
+
   it('allows 256 plain characters and refuses 257', async () => {
     const s = setup();
     expect(await prepareWith(s, 'x'.repeat(256))).toBe('ok');
@@ -1520,6 +1531,12 @@ describe('memo', () => {
     ['a no-break space', '\u00A0'],
     ['an ideographic space', '\u3000'],
     ['a Hangul filler', '\u3164'],
+    ['a combining grapheme joiner', '\u034F'],
+    ['an emoji variation selector', '\uFE0F'],
+    ['a supplementary variation selector', '\u{E0100}'],
+    ['a Mongolian variation selector', '\u180B'],
+    ['a Khmer inherent vowel', '\u17B4'],
+    ['a blank Braille pattern', '\u2800'],
     ['a private-use character', '\uE000'],
     ['a lone surrogate', '\uD800'],
   ])('refuses a memo with %s inside, at review and at submit', async (_, char) => {

@@ -7,11 +7,11 @@ export const MAX_MEMO_BYTES = 256;
 
 /**
  * What a memo never holds: control characters and line breaks, invisible formatting (zero-width
- * characters, direction marks), private-use and unassigned code points, lone surrogates, any
- * space but the plain one, and the letters that draw as nothing. Review then shows exactly what
- * is signed.
+ * characters, direction marks), private-use and unassigned code points, lone surrogates, the code
+ * points Unicode lets draw as nothing (variation selectors, fillers, the grapheme joiner), the
+ * blank Braille pattern and any space but the plain one. Review then shows exactly what is signed.
  */
-const REFUSED = /[\p{C}\p{Zl}\p{Zp}\u115F\u1160\u2800\u3164\uFFA0]|(?! )\p{Zs}/u;
+const REFUSED = /[\p{C}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u2800]|(?! )\p{Zs}/u;
 
 const encoder = new TextEncoder();
 

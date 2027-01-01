@@ -984,6 +984,33 @@ describe('memo', () => {
     expect(submitted(call)).toEqual([expect.objectContaining({ memo: '2077' })]);
   });
 
+  it('estimates the fee again when the memo changes', async () => {
+    const { host, call, scheduler } = setup({ 'send.prepare': withMemo });
+    await fill(host, '1049');
+    await scheduler.fire();
+    type(field(host, 'Memo'), '104900');
+    await flush();
+    await scheduler.fire();
+    expect(prepares(call).map((r) => (r as { memo?: string }).memo)).toEqual(['1049', '104900']);
+  });
+
+  it('keeps the memo when the worker says the review changed', async () => {
+    let calls = 0;
+    const { host, call } = setup({
+      'send.submit': () => fail('review-changed', 'changed'),
+      'send.prepare': (r) => {
+        const fee = { ...quote().fee, amount: ++calls === 1 ? '2000' : '3000' };
+        return ok(quote({ fee, ...(typeof r.memo === 'string' ? { memo: r.memo } : {}) }));
+      },
+    });
+    await fill(host, '1049');
+    await submitForm(host);
+    await press(host, 'Confirm and send');
+    expect(host.textContent).toContain('0.003 BZE');
+    expect(prepares(call).at(-1)).toMatchObject({ memo: '1049' });
+    expect(host.querySelector('.bp-send-memo')?.textContent).toBe('1049');
+  });
+
   it("signs the quote's memo, not the form's", async () => {
     const { host, call } = setup({ 'send.prepare': () => ok(quote({ memo: 'from the quote' })) });
     await fill(host, '1049');

@@ -150,11 +150,13 @@ test('sends BZE to a contact with a memo and shows success', async ({ context, e
   test.setTimeout(90_000);
   const node = await mockNode(context);
   const page = await openSend(context, extensionId, false);
-  await page.getByRole('textbox', { name: 'Memo' }).fill('  Deposit 104233 · café ');
+  await page.getByRole('textbox', { name: 'Memo' }).fill('  Deposit  104233 · café ');
   await page.getByRole('button', { name: 'Review', exact: true }).click();
 
   await expect(page.getByText(CONTACT)).toBeVisible();
-  await expect(page.locator('.bp-send-memo')).toHaveText('Deposit 104233 · café');
+  // Shown as signed: the two spaces stay two on screen.
+  const memo = page.locator('.bp-send-memo');
+  expect(await memo.evaluate((el) => (el as HTMLElement).innerText)).toBe('Deposit  104233 · café');
   await expect(page.getByText("A sent transaction can't be undone")).toBeVisible();
   await page.getByRole('button', { name: 'Confirm and send' }).click();
   await expect(page.getByRole('heading', { name: 'Sent' })).toBeVisible();
@@ -162,7 +164,7 @@ test('sends BZE to a contact with a memo and shows success', async ({ context, e
   const [tx] = node.txs;
   if (tx === undefined) throw new Error('nothing was broadcast');
   const { bodyBytes } = decodeTxRaw(Uint8Array.from(Buffer.from(tx, 'base64')));
-  expect(decodeTxBody(bodyBytes)).toMatchObject({ memo: 'Deposit 104233 · café' });
+  expect(decodeTxBody(bodyBytes)).toMatchObject({ memo: 'Deposit  104233 · café' });
 
   await page.getByRole('button', { name: 'Done' }).click();
   await expect(page.getByRole('button', { name: 'Send BZE', exact: true })).toBeVisible();
