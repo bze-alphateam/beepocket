@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import type { Cache, ChainClient, ScanClient } from '../src/index';
+import { NO_DENOM_CONFIG, type Cache, type ChainClient, type ScanClient } from '../src/index';
 
 function notStubbed(name: string): () => never {
   return () => {
@@ -19,6 +19,8 @@ export function stubChain(overrides: Partial<ChainClient> = {}): ChainClient {
     feeParams: vi.fn(notStubbed('feeParams')),
     tradebinParams: vi.fn(notStubbed('tradebinParams')),
     tokenFactoryParams: vi.fn(notStubbed('tokenFactoryParams')),
+    // Like a node before v8.3.0: no token has a config unless the test says otherwise.
+    denomConfig: vi.fn().mockResolvedValue(NO_DENOM_CONFIG),
     liquidityPools: vi.fn(notStubbed('liquidityPools')),
     haltedDenoms: vi.fn(notStubbed('haltedDenoms')),
     markets: vi.fn(notStubbed('markets')),

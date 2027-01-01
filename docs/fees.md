@@ -14,15 +14,22 @@ requests).
   `ValidatorMinGasFee` param.
 - **Another token can when it has a BZE liquidity pool that:**
   - is not halted, and the token is not halted;
-  - holds at least the tradebin `minNativeLiquidityForModuleSwap` in BZE;
+  - holds strictly more than the tradebin `minNativeLiquidityForModuleSwap` in BZE (a pool at
+    exactly the minimum is refused by the chain, so it is not offered);
   - has no empty side.
 
   Its gas price is the BZE price converted at that pool's spot ratio. This mirrors the chain's
   own rule, since the chain swaps the fee to BZE before the messages run.
 
+- **A factory token may carry a gas surcharge** (chain v8.3.0, 0 to 2, from the tokenfactory
+  `denom_config` query). When it pays the fee, the chain multiplies its minimum gas price by
+  1 + surcharge, so every fee in it (the estimate, the chain minimum a site's fee is checked
+  against and every Advanced price) is multiplied by that too. The config is read only for
+  factory tokens that can pay fees; a node that does not know configs (501) or any failure
+  reading one means no surcharge.
 - A token is offered only when the balance covers its estimated fee, and only when its name and
   logo can be read (a fee that cannot be shown right is never offered).
-- Gas price, pools and halted tokens are cached for 5 minutes.
+- Gas price, pools, halted tokens and surcharges are cached for 5 minutes.
 
 ## 2. The wallet's estimate
 
@@ -53,8 +60,8 @@ against BZE. So the second simulation stands for all of them. From the gas each 
 
 - **Gas limit:** ⌈gas used × 1.2⌉, from the simulation with a fee in the fee's kind of token.
 - **Fee in BZE:** ⌈gas limit × minimum gas price⌉.
-- **Fee in another token:** the BZE fee for its gas limit converted at the spot ratio, × 1.1
-  for slippage.
+- **Fee in another token:** the BZE fee for its gas limit converted at the spot ratio, × (1 +
+  surcharge) for a token that has one, × 1.1 for slippage.
 
 Every step rounds up. The margins match the BZE dapps.
 
@@ -86,7 +93,7 @@ user to leave room for the fee.
   included. It is still shown with a warning when:
   - its gas limit is below what the simulation with a fee in its token's kind used (the
     transaction would run out of gas and the fee would still be charged);
-  - it is below the chain minimum;
+  - it is below the chain minimum (surcharge included);
   - it is more than 3 times the wallet's own estimate in that token (priced on that token's
     simulation).
 - **The site's fee is dropped**, the wallet picks its own and says so, when it has more than one

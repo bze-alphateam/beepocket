@@ -3,7 +3,7 @@ import { ErrorCodes, fail, ok, type Result } from '../../protocol';
 import type { DappRegistry, DappHandler } from '../registry';
 import { answer, refuse, type Outcome, type PendingRequest } from '../types';
 import { bytesFromWire, bytesToWire, DappErrorCodes } from '../wire';
-import { guarded, type TxDeps } from './env';
+import { guarded, nodeWords, type TxDeps } from './env';
 import { checkSite, notConnected } from './key';
 
 export interface SendTxParams {
@@ -72,7 +72,7 @@ export function sendTxHandler(deps: TxDeps): DappHandler<SendTxParams> {
       }
       const sent = await guarded(
         () => env.chain.broadcast(txBytes),
-        (e) => (e instanceof BroadcastError ? e.rawLog || e.message : null),
+        (e) => (e instanceof BroadcastError ? nodeWords(e.rawLog || e.message) : null),
       );
       if (!sent.ok) return done(sent.outcome);
       // A reply without a proper hash is not a success the page can follow up.

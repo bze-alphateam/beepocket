@@ -26,6 +26,7 @@ import { fail, ok, type Result } from '../../protocol';
 import type { SendQuote } from '../../protocol/send';
 import type { WalletService } from '../wallet';
 import { registerSendHandlers } from './handlers';
+import { errorText } from './format';
 
 const FACTORY = 'factory/bze13gzq40che93tgfm9kzmkpjamah5nj0j73pyhqk/uvdl';
 const OTHER = 'factory/bze1other/gold';
@@ -93,6 +94,8 @@ interface Options {
   /** What a simulation with a fee in another token uses. */
   foreignGasUsed?: bigint;
   fallbackToken?: boolean;
+  /** Gas surcharge per token, 18-decimal fixed point (as the chain's denom config holds it). */
+  surcharges?: Record<string, bigint>;
   /** Pools pairing ubze with these tokens: [token, native reserve, token reserve]. */
   pools?: [string, bigint, bigint][];
   /**
@@ -264,6 +267,8 @@ function setup(opts: Options = {}) {
         })),
       ),
     haltedDenoms: () => Promise.resolve([] as string[]),
+    denomConfig: (denom: string) =>
+      Promise.resolve({ transferFee: 0n, gasSurcharge: opts.surcharges?.[denom] ?? 0n }),
     denomMetadata: (denom: string) =>
       denom === FACTORY || denom === OTHER
         ? Promise.resolve(
@@ -448,6 +453,33 @@ describe('send.prepare', () => {
 
     // What gets signed is pinned byte for byte by the fee-non-native golden transaction.
   });
+
+  it.each([
+    // surcharge, the chain's minimum by hand: ceil(300,000 x 0.01 / 0.42 x (1 + s)), the fee
+    ['0', 0n, 7_143n, '7858'],
+    // 7,142.86 x 1.5 = 10,714.29 -> 10,715; the fee is 10,714.29 x 1.1 = 11,785.71 -> 11,786.
+    ['0.5', 500_000_000_000_000_000n, 10_715n, '11786'],
+    // 7,142.86 x 3 = 21,428.57 -> 21,429; the fee is 21,428.57 x 1.1 = 23,571.43 -> 23,572.
+    ['2', 2_000_000_000_000_000_000n, 21_429n, '23572'],
+  ])(
+    'prices a fee in a token with gas surcharge %s at or above what the chain takes',
+    async (_, surcharge, chainMinimum, fee) => {
+      const s = setup({
+        balances: { ubze: 9_000_000n, [FACTORY]: 9_000_000n },
+        surcharges: { [FACTORY]: surcharge },
+      });
+      const quote = await quoteOf(s, { feeDenom: FACTORY });
+      expect(quote.fee).toMatchObject({ denom: FACTORY, amount: fee, gasLimit: '300000' });
+      expect(BigInt(quote.fee.amount) >= chainMinimum).toBe(true);
+      // The native fee has no surcharge.
+      expect(quote.options[0]).toMatchObject({ denom: 'ubze', amount: '2000' });
+      // Advanced prices any gas limit with the same surcharge.
+      expect(quote.fee.pricing?.surcharge).toEqual(
+        surcharge === 0n ? undefined : { num: surcharge.toString(), den: (10n ** 18n).toString() },
+      );
+      expect(await s.call('send.submit', submitFrom(quote))).toMatchObject({ ok: true });
+    },
+  );
 
   it('sends max of a token that pays its own fee, leaving the larger foreign fee', async () => {
     const s = setup({ balances: { [FACTORY]: 1_000_000n } });
@@ -697,6 +729,45 @@ describe('send.submit', () => {
     const s = setup();
     await s.call('send.submit', submitFrom(await quoteOf(s)));
     expect(s.calls.rearm).toBe(1);
+  });
+
+  it.each([
+    [
+      'Outflow exceeds quota - Net Outflow: 1000, Channel Value: 5000, Threshold: 10%: quota exceeded',
+      'This transfer is over the daily limit for this route. Try a smaller amount or try again later.',
+    ],
+    [
+      'denom ufoo is blacklisted: denom is blacklisted',
+      'Transfers of this token to other chains are stopped.',
+    ],
+    [
+      'channel channel-3: ibc transfers on this channel are stopped',
+      'Transfers on this route are stopped.',
+    ],
+    [
+      'circuit breaker disables execution of this message: /cosmos.bank.v1beta1.MsgSend',
+      'This action is paused on BeeZee for now. Please try again later.',
+    ],
+  ])('keeps the node text of a refusal, and the screen says it plainly: %s', async (log, words) => {
+    const s = setup();
+    const quote = await quoteOf(s);
+    s.control.broadcastError = new BroadcastError(4, 'ratelimit', log);
+    const rejected = await s.call('send.submit', submitFrom(quote));
+    expect(rejected).toEqual({ ok: false, error: { code: 'tx-rejected', message: log } });
+    if (!rejected.ok) expect(errorText(rejected.error, 'BZE')).toBe(words);
+
+    const simulated = setup();
+    simulated.control.simulateError = new SimulationError(log, 400);
+    const refused = await simulated.call('send.prepare', prepareReq());
+    expect(refused).toEqual({ ok: false, error: { code: 'simulation-failed', message: log } });
+    if (!refused.ok) expect(errorText(refused.error, 'BZE')).toBe(words);
+  });
+
+  it('leaves any other node text as the node said it', () => {
+    for (const code of ['tx-rejected', 'simulation-failed']) {
+      const message = 'insufficient fee; got: 1ubze required: 2ubze';
+      expect(errorText({ code, message }, 'BZE')).toBe(message);
+    }
   });
 
   it("returns the node's rejection verbatim and does not re-arm", async () => {

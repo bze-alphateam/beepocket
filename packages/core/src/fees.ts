@@ -1,7 +1,13 @@
 import type { Cache } from './cache';
 import { FEE_TTL_MS } from './cache';
 import type { ChainClient, Clock, Pool } from './net';
-import { HttpStatusError, SimulationError, TransportError, UnexpectedResponseError } from './net';
+import {
+  DENOM_CONFIG_ONE,
+  HttpStatusError,
+  SimulationError,
+  TransportError,
+  UnexpectedResponseError,
+} from './net';
 import { simulationTxBytes } from './tx';
 
 /** A gas price as an exact fraction: base units per unit of gas. */
@@ -18,6 +24,12 @@ export interface FeeData {
    * included: the native price converted at the pool's spot ratio, with no margin.
    */
   rates: Map<string, Rate>;
+  /**
+   * The gas surcharge of each fee token that has one, as an exact fraction (0.5 is 1/2): when
+   * the token pays, the chain multiplies its minimum gas price by `1 + surcharge`. A token with
+   * no entry (and every token when this is absent) has none.
+   */
+  surcharges?: Map<string, Rate>;
 }
 
 export interface FeeOption {
@@ -95,7 +107,8 @@ export interface FeeEstimatorOptions {
 // (one hop against the native token), so one of them stands for all. The margins match the BZE
 // dapps:
 //   gasLimit   = ceil(simulated x 1.2)                     (simulated with a fee in the token's kind)
-//   foreignFee = ceil(ceil(gasLimit x price) / spot x 1.1) (spot = native per token)
+//   foreignFee = ceil(ceil(gasLimit x price) / spot x (1 + surcharge) x 1.1)
+//                (spot = native per token; surcharge = the token's own, 0 for most)
 const GAS_HEADROOM = { num: 12n, den: 10n };
 const FOREIGN_FEE_SLIPPAGE = { num: 11n, den: 10n };
 const MAX_PRICE_DIGITS = 40;
@@ -130,6 +143,8 @@ export interface FeePricing {
   nativePrice: Rate;
   /** The minimum gas price in this denom (the native one converted at the spot ratio). */
   rate: Rate;
+  /** The token's gas surcharge (absent: none). The chain multiplies `rate` by 1 + this. */
+  surcharge?: Rate;
 }
 
 /** The pricing of a fee in `denom`, or null when `denom` cannot pay the fee. */
@@ -137,13 +152,28 @@ export function feePricing(data: FeeData, denom: string): FeePricing | null {
   const rate = data.rates.get(denom);
   const nativePrice = data.rates.get(data.nativeDenom);
   if (!rate || !nativePrice) return null;
-  return { native: denom === data.nativeDenom, nativePrice, rate };
+  const native = denom === data.nativeDenom;
+  const surcharge = native ? undefined : data.surcharges?.get(denom);
+  return {
+    native,
+    nativePrice,
+    rate,
+    ...(surcharge ? { surcharge } : {}),
+  };
+}
+
+const NO_SURCHARGE: Rate = { num: 0n, den: 1n };
+
+/** `1 + surcharge` as a fraction. */
+function surchargeFactor(surcharge: Rate = NO_SURCHARGE): Rate {
+  return { num: surcharge.den + surcharge.num, den: surcharge.den };
 }
 
 /**
  * The fee for `gasLimit` at `multiplier` times the minimum gas price, every step rounded up:
  * `ceil(gasLimit x price)` in the native denom; in another token that native fee converted at
- * the spot ratio (`rate / nativePrice`, never multiplied) times the slippage margin. The
+ * the spot ratio (`rate / nativePrice`, never multiplied), times `1 + surcharge` and the
+ * slippage margin, in one final round-up so the chain's own minimum is never missed. The
  * wallet's own estimate is this at the estimated gas limit and a multiplier of 1.
  */
 export function feeAt(
@@ -156,9 +186,10 @@ export function feeAt(
   // A zero gas price makes every fee zero (and the ratio undefined).
   if (nativePrice.num === 0n) return 0n;
   const native = ceilDiv(gasLimit * nativePrice.num * multiplier, nativePrice.den);
+  const extra = surchargeFactor(pricing.surcharge);
   return ceilDiv(
-    native * rate.num * nativePrice.den * FOREIGN_FEE_SLIPPAGE.num,
-    rate.den * nativePrice.num * FOREIGN_FEE_SLIPPAGE.den,
+    native * rate.num * nativePrice.den * extra.num * FOREIGN_FEE_SLIPPAGE.num,
+    rate.den * nativePrice.num * extra.den * FOREIGN_FEE_SLIPPAGE.den,
   );
 }
 
@@ -258,16 +289,21 @@ export function priceGasOverride(params: {
 /**
  * The least fee the chain takes in `denom` for `gasLimit`, with no margin: `ceil(gasLimit x
  * minimum gas price)` in the native token, and that native fee converted at the pool's spot
- * ratio (rounded up) in another token. `null` when `denom` cannot pay the fee at all.
+ * ratio times `1 + surcharge` (rounded up) in another token: never below the chain's
+ * `ceil(gasLimit x price / spot x (1 + surcharge))`. `null` when `denom` cannot pay the fee.
  */
 export function minimumFee(data: FeeData, denom: string, gasLimit: bigint): bigint | null {
-  const rate = data.rates.get(denom);
-  const nativePrice = data.rates.get(data.nativeDenom);
-  if (!rate || !nativePrice) return null;
+  const pricing = feePricing(data, denom);
+  if (!pricing) return null;
+  const { nativePrice, rate } = pricing;
   const native = ceilDiv(gasLimit * nativePrice.num, nativePrice.den);
-  if (denom === data.nativeDenom) return native;
+  if (pricing.native) return native;
   if (nativePrice.num === 0n) return 0n;
-  return ceilDiv(native * rate.num * nativePrice.den, rate.den * nativePrice.num);
+  const extra = surchargeFactor(pricing.surcharge);
+  return ceilDiv(
+    native * rate.num * nativePrice.den * extra.num,
+    rate.den * nativePrice.num * extra.den,
+  );
 }
 
 type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
@@ -320,7 +356,7 @@ export class FeeEstimator {
     options: FeeEstimatorOptions = {},
   ) {
     this.cache = options.cache;
-    this.cacheKey = `${options.cacheKeyPrefix ?? ''}fees:rates:v2`;
+    this.cacheKey = `${options.cacheKeyPrefix ?? ''}fees:rates:v3`;
     this.tokens = options.tokens;
   }
 
@@ -356,7 +392,8 @@ export class FeeEstimator {
       // Eligibility is checked per pool, so an unusable pool never hides a usable one.
       // A pool the node reports as halted cannot price a swap: leave the token out.
       if (pool.halted === true) continue;
-      if (found.native < params.minNativeLiquidityForModuleSwap) continue;
+      // The chain takes a pool only with strictly more native liquidity than the minimum.
+      if (found.native <= params.minNativeLiquidityForModuleSwap) continue;
       // An empty side has no spot price (and would divide by zero).
       if (found.native === 0n || found.token === 0n) continue;
       rates.set(found.denom, {
@@ -365,7 +402,12 @@ export class FeeEstimator {
       });
     }
 
-    const data = { nativeDenom: native, rates };
+    const surcharges = await this.surcharges([...rates.keys()].filter((d) => d !== native));
+    const data: FeeData = {
+      nativeDenom: native,
+      rates,
+      ...(surcharges.size > 0 ? { surcharges } : {}),
+    };
     await this.cache?.set(this.cacheKey, this.serialize(data), FEE_TTL_MS).catch(() => undefined);
     return data;
   }
@@ -423,6 +465,17 @@ export class FeeEstimator {
     return { options, default: selected, simulated };
   }
 
+  /** The gas surcharge of every eligible token that has one, read side by side. */
+  private async surcharges(denoms: string[]): Promise<Map<string, Rate>> {
+    const configs = await Promise.all(denoms.map((denom) => this.chain.denomConfig(denom)));
+    const surcharges = new Map<string, Rate>();
+    denoms.forEach((denom, i) => {
+      const surcharge = configs[i]?.gasSurcharge ?? 0n;
+      if (surcharge > 0n) surcharges.set(denom, { num: surcharge, den: DENOM_CONFIG_ONE });
+    });
+    return surcharges;
+  }
+
   /** The other token the fee is simulated in: null when none can pay or the payer holds none. */
   private async representative(
     data: FeeData,
@@ -469,7 +522,11 @@ export class FeeEstimator {
     return {
       fetchedAt: this.clock.now(),
       nativeDenom: data.nativeDenom,
-      rates: [...data.rates].map(([denom, r]) => [denom, r.num.toString(), r.den.toString()]),
+      // One row per token: its rate, then its surcharge (0/1 when it has none).
+      rates: [...data.rates].map(([denom, r]) => {
+        const s = data.surcharges?.get(denom) ?? NO_SURCHARGE;
+        return [denom, r.num.toString(), r.den.toString(), s.num.toString(), s.den.toString()];
+      }),
     };
   }
 
@@ -481,14 +538,29 @@ export class FeeEstimator {
     const age = this.clock.now() - v.fetchedAt;
     if (age < 0 || age >= FEE_TTL_MS || !Array.isArray(v.rates)) return null;
     const rates = new Map<string, Rate>();
+    const surcharges = new Map<string, Rate>();
+    const fraction = (num: unknown, den: unknown): Rate | null =>
+      typeof num === 'string' &&
+      typeof den === 'string' &&
+      /^\d+$/.test(num) &&
+      /^[1-9]\d*$/.test(den)
+        ? { num: BigInt(num), den: BigInt(den) }
+        : null;
     for (const row of v.rates as unknown[]) {
-      if (!Array.isArray(row) || row.length !== 3) return null;
-      const [denom, num, den] = row as unknown[];
-      if (typeof denom !== 'string' || typeof num !== 'string' || typeof den !== 'string')
-        return null;
-      if (!/^\d+$/.test(num) || !/^[1-9]\d*$/.test(den)) return null;
-      rates.set(denom, { num: BigInt(num), den: BigInt(den) });
+      // A row of another shape (an older one without the surcharge) is not this entry's.
+      if (!Array.isArray(row) || row.length !== 5) return null;
+      const [denom, num, den, sNum, sDen] = row as unknown[];
+      const rate = fraction(num, den);
+      const surcharge = fraction(sNum, sDen);
+      if (typeof denom !== 'string' || !rate || !surcharge) return null;
+      rates.set(denom, rate);
+      if (surcharge.num > 0n) surcharges.set(denom, surcharge);
     }
-    return rates.has(v.nativeDenom) ? { nativeDenom: v.nativeDenom, rates } : null;
+    if (!rates.has(v.nativeDenom)) return null;
+    return {
+      nativeDenom: v.nativeDenom,
+      rates,
+      ...(surcharges.size > 0 ? { surcharges } : {}),
+    };
   }
 }

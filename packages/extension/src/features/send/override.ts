@@ -7,6 +7,9 @@ export function pricingToWire(p: FeePricing): FeePricingWire {
     native: p.native,
     nativePrice: { num: p.nativePrice.num.toString(), den: p.nativePrice.den.toString() },
     rate: { num: p.rate.num.toString(), den: p.rate.den.toString() },
+    ...(p.surcharge
+      ? { surcharge: { num: p.surcharge.num.toString(), den: p.surcharge.den.toString() } }
+      : {}),
   };
 }
 
@@ -15,6 +18,9 @@ export function pricingFromWire(w: FeePricingWire): FeePricing {
     native: w.native,
     nativePrice: { num: BigInt(w.nativePrice.num), den: BigInt(w.nativePrice.den) },
     rate: { num: BigInt(w.rate.num), den: BigInt(w.rate.den) },
+    ...(w.surcharge
+      ? { surcharge: { num: BigInt(w.surcharge.num), den: BigInt(w.surcharge.den) } }
+      : {}),
   };
 }
 

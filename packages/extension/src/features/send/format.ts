@@ -1,4 +1,4 @@
-import { formatAmount } from '@beepocket/core';
+import { chainRefusal, formatAmount, type ChainRefusal } from '@beepocket/core';
 import { t, type StringKey } from '../../i18n';
 import { SendErrorCodes, type FeeChoice, type SendQuote } from '../../protocol/send';
 
@@ -27,7 +27,23 @@ export function totalText(quote: SendQuote): string {
   return `${exact(total.toString(), quote.token.decimals)} ${quote.token.symbol}`;
 }
 
-/** The user-facing line for an error code; node messages (`simulation-failed`) pass through. */
+const REFUSAL_KEYS: Record<ChainRefusal, StringKey> = {
+  'quota-exceeded': 'send.error.quotaExceeded',
+  'denom-blocked': 'send.error.denomBlocked',
+  'channel-stopped': 'send.error.channelStopped',
+  'message-paused': 'send.error.messagePaused',
+};
+
+/** Plain words for a node refusal that has them (a rate limit, a closed route); else null. */
+export function refusalText(nodeText: string): string | null {
+  const refusal = chainRefusal(nodeText);
+  return refusal === null ? null : t(REFUSAL_KEYS[refusal]);
+}
+
+/**
+ * The user-facing line for an error code. Node messages (`simulation-failed`, `tx-rejected`)
+ * pass through, unless they are a refusal with plain words.
+ */
 export function errorText(error: { code: string; message: string }, symbol: string): string {
   const key = ((): StringKey | null => {
     switch (error.code) {
@@ -60,7 +76,7 @@ export function errorText(error: { code: string; message: string }, symbol: stri
   if (key) return t(key, { symbol });
   // The node's own words for a transaction it would not take.
   if (error.code === SendErrorCodes.simulationFailed || error.code === SendErrorCodes.rejected) {
-    return error.message;
+    return refusalText(error.message) ?? error.message;
   }
   return t('send.error.generic');
 }

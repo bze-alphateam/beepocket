@@ -59,6 +59,8 @@ export interface FeePricingWire {
   native: boolean;
   nativePrice: { num: string; den: string };
   rate: { num: string; den: string };
+  /** The token's gas surcharge; absent when it has none. */
+  surcharge?: { num: string; den: string };
 }
 
 export interface FeeChoice {

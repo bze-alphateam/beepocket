@@ -32,7 +32,7 @@ import { AddressBookSheet } from '../address-book';
 import { NetworkPill } from '../settings/NetworkPill';
 import { quoteAdvanced } from './Advanced';
 import { useSendEnv } from './env';
-import { errorText, exact, feeText, plainAmount } from './format';
+import { errorText, exact, feeText, plainAmount, refusalText } from './format';
 import { PendingScreen, ResultScreen, ReviewScreen, matchLabel, type Outcome } from './Screens';
 import { FeeSheet, FromSheet, type FromRow } from './Sheets';
 
@@ -46,6 +46,18 @@ export interface SendRoute {
 
 /** Every way out of Send goes back to Home on the token being sent, never the first one. */
 const homeOn = (denom: string): RouteBase & { denom: string } => ({ name: 'home.main', denom });
+
+/**
+ * The failed screen for a send the node would not take. A refusal with plain words shows them,
+ * with the node's own text kept below as "The network's message".
+ */
+function failedWith(error: { code: string; message: string }, symbol: string): Outcome {
+  const fromNode =
+    error.code === SendErrorCodes.simulationFailed || error.code === SendErrorCodes.rejected;
+  const reason = fromNode ? refusalText(error.message) : null;
+  if (reason === null) return { kind: 'failed', message: errorText(error, symbol) };
+  return { kind: 'failed', message: error.message, reason };
+}
 
 /** The fee is estimated this long after the last change to From, To, Amount or the fee token. */
 const ESTIMATE_DEBOUNCE_MS = 400;
@@ -350,7 +362,7 @@ function Flow({ route, loaded }: { route: SendRoute; loaded: Loaded }) {
         // Nothing was signed: stay on Review and say why.
         setError(sent.error);
       } else {
-        finish({ kind: 'failed', message: errorText(sent.error, quote.token.symbol) });
+        finish(failedWith(sent.error, quote.token.symbol));
       }
       return;
     }
@@ -372,7 +384,14 @@ function Flow({ route, loaded }: { route: SendRoute; loaded: Loaded }) {
     } else if (status.value.status === 'pending') {
       finish({ kind: 'unconfirmed', txHash, explorerUrl, lost });
     } else {
-      finish({ kind: 'failed', message: status.value.message, txHash, explorerUrl });
+      const reason = refusalText(status.value.message);
+      finish({
+        kind: 'failed',
+        message: status.value.message,
+        ...(reason === null ? {} : { reason }),
+        txHash,
+        explorerUrl,
+      });
     }
   };
 

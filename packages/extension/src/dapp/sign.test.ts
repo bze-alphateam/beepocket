@@ -449,6 +449,33 @@ describe('signDirect refuses before any window opens', () => {
     });
   });
 
+  it.each([
+    [
+      'Outflow exceeds quota - Net Outflow: 1000, Channel Value: 5000, Threshold: 10%: quota exceeded',
+      'This transfer is over the daily limit for this route. Try a smaller amount or try again later.',
+    ],
+    [
+      'failed to execute message; message index: 0: denom ufoo is blacklisted: denom is blacklisted',
+      'Transfers of this token to other chains are stopped.',
+    ],
+    [
+      'channel channel-3: ibc transfers on this channel are stopped',
+      'Transfers on this route are stopped.',
+    ],
+    [
+      'circuit breaker disables execution of this message: /ibc.applications.transfer.v1.MsgTransfer',
+      'This action is paused on BeeZee for now. Please try again later.',
+    ],
+  ])('in plain words when the simulation is refused with %s', async (log, words) => {
+    const t = await rig();
+    await t.connect();
+    t.node.estimate = () => Promise.reject(new SimulationError(log, 400));
+    const a = await t.ask('signDirect', request().params);
+    expect(t.answerOf(a.id)).toMatchObject({
+      error: { code: 'invalid-request', message: words },
+    });
+  });
+
   it('when no token can pay the fee', async () => {
     const t = await rig();
     await t.connect();
@@ -851,6 +878,31 @@ describe('sendTx', () => {
     });
   });
 
+  it.each([
+    [
+      'Outflow exceeds quota - Net Outflow: 1000, Channel Value: 5000, Threshold: 10%: quota exceeded',
+      'This transfer is over the daily limit for this route. Try a smaller amount or try again later.',
+    ],
+    [
+      'denom ufoo is blacklisted: denom is blacklisted',
+      'Transfers of this token to other chains are stopped.',
+    ],
+    [
+      'channel channel-3: ibc transfers on this channel are stopped',
+      'Transfers on this route are stopped.',
+    ],
+    [
+      'circuit breaker disables execution of this message: /cosmos.bank.v1beta1.MsgSend',
+      'This action is paused on BeeZee for now. Please try again later.',
+    ],
+  ])('gives plain words when the broadcast is refused with %s', async (log, words) => {
+    const t = await rig();
+    await t.connect();
+    t.node.broadcast.mockRejectedValueOnce(new BroadcastError(4, 'ratelimit', log));
+    const a = await t.ask('sendTx', params());
+    expect(t.answerOf(a.id)).toMatchObject({ error: { code: 'invalid-request', message: words } });
+  });
+
   it('refuses a node reply without a proper 32-byte hash', async () => {
     const t = await rig();
     await t.connect();
@@ -1154,6 +1206,30 @@ describe('signDirect with a fee the site set', () => {
     // The wallet's own estimate in uother is 500.
     const high = await review(t, site([['uother', 2_000n]], 300_000n));
     expect(high.view.siteFee).toEqual({ status: 'high', times: 4 });
+  });
+
+  it('calls a fee in a surcharged token low when it is priced without the surcharge', async () => {
+    const t = await rig();
+    await t.connect();
+    t.node.balances = new Map([
+      ['ubze', 100_000_000n],
+      ['uother', 10_000n],
+    ]);
+    // A surcharge of 0.5: the chain wants 300,000 gas x 0.01 / 6 x 1.5 = 750 uother.
+    t.node.feeData = { ...FEE_DATA, surcharges: new Map([['uother', { num: 1n, den: 2n }]]) };
+    const low = await review(t, site([['uother', 500n]], 300_000n));
+    expect(low.view.siteFee).toEqual({ status: 'low' });
+    await t.answer(low.id, { approve: false });
+    const below = await review(t, site([['uother', 749n]], 300_000n));
+    expect(below.view.siteFee).toEqual({ status: 'low' });
+    await t.answer(below.id, { approve: false });
+    const ok = await review(t, site([['uother', 750n]], 300_000n));
+    expect(ok.view.siteFee).toEqual({ status: 'ok' });
+    // Advanced prices the token with its surcharge too.
+    expect(ok.view.options.find((o) => o.denom === 'uother')?.pricing).toMatchObject({
+      native: false,
+      surcharge: { num: '1', den: '2' },
+    });
   });
 
   const unusable: [string, DocOptions, [string, bigint][]][] = [
