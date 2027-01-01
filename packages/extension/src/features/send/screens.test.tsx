@@ -862,3 +862,116 @@ describe('fee on the form', () => {
     expect(themeTarget.dataset.scheme).toBe('light');
   });
 });
+
+describe('memo', () => {
+  /** A quote that carries the memo it was asked for, as the worker's does. */
+  const withMemo: Handler = (r) => ok(quote(typeof r.memo === 'string' ? { memo: r.memo } : {}));
+  const submitted = (call: ReturnType<typeof vi.fn>) =>
+    call.mock.calls.filter(([m]) => m === 'send.submit').map(([, req]) => req as object);
+  const labels = (host: HTMLElement) =>
+    [...host.querySelectorAll('label')].map((l) => l.textContent);
+
+  async function fill(host: HTMLElement, memo: string) {
+    await flush();
+    type(field(host, 'To'), TO);
+    type(field(host, 'Memo'), memo);
+    type(field(host, 'Amount'), '1.5');
+    await flush();
+  }
+
+  it('sits under To with a hint, and goes to the fee estimate trimmed', async () => {
+    const { host, call, scheduler } = setup();
+    await flush();
+    expect(labels(host).indexOf('Memo')).toBe(labels(host).indexOf('To') + 1);
+    expect(host.textContent).toContain('Exchanges often need a memo for a deposit.');
+    await fill(host, '  1049 ');
+    await scheduler.fire();
+    expect(prepares(call)).toEqual([
+      { fromIndex: 0, to: TO, denom: 'ubze', amount: '1.5', memo: '1049' },
+    ]);
+  });
+
+  it('counts bytes: 256 are fine, one more says so and keeps Review out of reach', async () => {
+    const { host, call, scheduler } = setup();
+    await fill(host, 'é'.repeat(128));
+    expect(field(host, 'Memo').getAttribute('aria-invalid')).not.toBe('true');
+    expect(button(host, 'Review')?.disabled).toBe(false);
+
+    type(field(host, 'Memo'), `${'é'.repeat(128)}a`);
+    await flush();
+    expect(field(host, 'Memo').getAttribute('aria-invalid')).toBe('true');
+    expect(host.textContent).toContain('The memo can be at most 256 bytes long.');
+    expect(button(host, 'Review')?.disabled).toBe(true);
+    await scheduler.fire();
+    await submitForm(host);
+    expect(prepares(call)).toEqual([]);
+    expect(host.querySelector('.bp-send-hero')).toBeNull();
+  });
+
+  it('refuses hidden characters before Review', async () => {
+    const { host, call, scheduler } = setup();
+    await fill(host, '10\u200B49');
+    expect(host.textContent).toContain('Use one line of plain text, with no line breaks');
+    expect(button(host, 'Review')?.disabled).toBe(true);
+    await scheduler.fire();
+    await submitForm(host);
+    expect(prepares(call)).toEqual([]);
+  });
+
+  it('refuses a recovery phrase and never hands it to the worker', async () => {
+    const { host, call, scheduler } = setup();
+    await fill(host, PHRASE);
+    expect(host.textContent).toContain('This is a recovery phrase. Never put it in a memo');
+    await scheduler.fire();
+    await submitForm(host);
+    expect(JSON.stringify(call.mock.calls)).not.toContain('abandon');
+    expect(host.querySelector('.bp-send-hero')).toBeNull();
+  });
+
+  it("shows the worker's refusal under the memo", async () => {
+    const { host } = setup({ 'send.prepare': () => fail('memo-phrase', 'x') });
+    await fill(host, '1049');
+    await submitForm(host);
+    expect(field(host, 'Memo').getAttribute('aria-invalid')).toBe('true');
+    expect(host.textContent).toContain('This is a recovery phrase. Never put it in a memo');
+    expect(host.querySelector('.bp-send-hero')).toBeNull();
+  });
+
+  it('is shown on Review, kept on Back and Edit, and the reviewed one is signed', async () => {
+    const { host, call } = setup({ 'send.prepare': withMemo });
+    await fill(host, ' 1049 ');
+    await submitForm(host);
+    expect(host.querySelector('.bp-send-memo')?.textContent).toBe('1049');
+
+    await press(host, 'Back');
+    expect(field(host, 'Memo').value).toBe(' 1049 ');
+    await submitForm(host);
+    await press(host, 'Edit');
+    expect(field(host, 'Memo').value).toBe(' 1049 ');
+
+    // Changed after a review: it is reviewed again, and only the new one is signed.
+    type(field(host, 'Memo'), '2077');
+    await submitForm(host);
+    expect(host.querySelector('.bp-send-memo')?.textContent).toBe('2077');
+    await press(host, 'Confirm and send');
+    expect(submitted(call)).toEqual([expect.objectContaining({ memo: '2077' })]);
+  });
+
+  it("signs the quote's memo, not the form's", async () => {
+    const { host, call } = setup({ 'send.prepare': () => ok(quote({ memo: 'from the quote' })) });
+    await fill(host, '1049');
+    await submitForm(host);
+    await press(host, 'Confirm and send');
+    expect(submitted(call)).toEqual([expect.objectContaining({ memo: 'from the quote' })]);
+  });
+
+  it('shows and signs no memo when there is none', async () => {
+    const { host, call } = setup();
+    await toReview(host);
+    expect(host.querySelector('.bp-send-memo')).toBeNull();
+    await press(host, 'Confirm and send');
+    const [sent] = submitted(call);
+    expect(sent).toBeDefined();
+    expect(sent).not.toHaveProperty('memo');
+  });
+});

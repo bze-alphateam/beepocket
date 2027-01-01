@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { decodeAuthInfo, decodeTxRaw, deriveAccount, txHash } from '@beepocket/core';
+import { decodeAuthInfo, decodeTxBody, decodeTxRaw, deriveAccount, txHash } from '@beepocket/core';
 import type { BrowserContext, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
 
@@ -145,17 +145,24 @@ async function openSend(
 
 test.use({ actionTimeout: 10_000 });
 
-test('sends BZE to a contact and shows success', async ({ context, extensionId }) => {
+test('sends BZE to a contact with a memo and shows success', async ({ context, extensionId }) => {
   // Creating the wallet runs the real key derivation, which is slow on CI.
   test.setTimeout(90_000);
   const node = await mockNode(context);
-  const page = await openSend(context, extensionId);
+  const page = await openSend(context, extensionId, false);
+  await page.getByRole('textbox', { name: 'Memo' }).fill('  Deposit 104233 · café ');
+  await page.getByRole('button', { name: 'Review', exact: true }).click();
 
   await expect(page.getByText(CONTACT)).toBeVisible();
+  await expect(page.locator('.bp-send-memo')).toHaveText('Deposit 104233 · café');
   await expect(page.getByText("A sent transaction can't be undone")).toBeVisible();
   await page.getByRole('button', { name: 'Confirm and send' }).click();
   await expect(page.getByRole('heading', { name: 'Sent' })).toBeVisible();
   expect(node.broadcasts).toBe(1);
+  const [tx] = node.txs;
+  if (tx === undefined) throw new Error('nothing was broadcast');
+  const { bodyBytes } = decodeTxRaw(Uint8Array.from(Buffer.from(tx, 'base64')));
+  expect(decodeTxBody(bodyBytes)).toMatchObject({ memo: 'Deposit 104233 · café' });
 
   await page.getByRole('button', { name: 'Done' }).click();
   await expect(page.getByRole('button', { name: 'Send BZE', exact: true })).toBeVisible();

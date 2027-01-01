@@ -158,6 +158,8 @@ function setup(opts: Options = {}) {
   const simulatedFees: string[][] = [];
   /** The timeout height of each simulated body. */
   const simulatedTimeouts: string[] = [];
+  /** The memo of each simulated body. */
+  const simulatedMemos: string[] = [];
   const control = {
     // x 1.2 gives the golden transactions' 200,000 (BZE fee) and 300,000 (fee in VDL).
     gasUsed: opts.gasUsed ?? 166_666n,
@@ -223,6 +225,7 @@ function setup(opts: Options = {}) {
       simulatedTimeouts.push(
         (decodeTxBody(raw.bodyBytes) as unknown as { timeoutHeight: string }).timeoutHeight,
       );
+      simulatedMemos.push((decodeTxBody(raw.bodyBytes) as unknown as { memo: string }).memo);
       if (control.simulateError) return Promise.reject(control.simulateError);
       // Like the chain: the fee coin is deducted before the send runs, so both must be held.
       const messages = (
@@ -343,6 +346,7 @@ function setup(opts: Options = {}) {
     control,
     simulatedFees,
     simulatedTimeouts,
+    simulatedMemos,
     nodeRequests: listing?.requests ?? [],
   };
 }
@@ -370,6 +374,7 @@ const submitFrom = (q: SendQuote) => ({
   feeDenom: q.fee.denom,
   feeAmount: q.fee.amount,
   gasLimit: q.gasLimit,
+  ...(q.memo === undefined ? {} : { memo: q.memo }),
   ...(q.override === undefined ? {} : { override: q.override }),
 });
 
@@ -1375,5 +1380,143 @@ describe('the reviewed network and sender', () => {
       });
     }
     expect(s.calls.sign).toBe(0);
+  });
+});
+
+describe('memo', () => {
+  /** The one transaction that was broadcast. */
+  const onlySent = (s: ReturnType<typeof setup>) => {
+    const [tx] = s.sent;
+    if (!tx || s.sent.length !== 1) throw new Error('not exactly one send');
+    return decodeTxRaw(tx);
+  };
+  const sentMemo = (s: ReturnType<typeof setup>): string =>
+    (decodeTxBody(onlySent(s).bodyBytes) as unknown as { memo: string }).memo;
+  /** `ok`, or the code of the refusal. */
+  const outcome = (res: { ok: true } | { ok: false; error: { code: string } }): string =>
+    res.ok ? 'ok' : res.error.code;
+  const prepareWith = async (s: ReturnType<typeof setup>, memo: unknown) =>
+    outcome(await s.call('send.prepare', prepareReq({ memo })));
+  const submitWith = async (s: ReturnType<typeof setup>, quote: SendQuote, memo: unknown) =>
+    outcome(await s.call('send.submit', { ...submitFrom(quote), memo }));
+  /** A valid 12-word phrase, and the 24-word one the wallet tests use. */
+  const PHRASE_12 = `${'abandon '.repeat(11)}about`;
+  const PHRASE_24 = `${'abandon '.repeat(23)}art`;
+
+  it('simulates, quotes and signs exactly the reviewed memo, trimmed', async () => {
+    const s = setup();
+    const quote = await quoteOf(s, { memo: '  Deposit 1049 · café  ' });
+    expect(quote.memo).toBe('Deposit 1049 · café');
+    expect(await s.call('send.submit', submitFrom(quote))).toMatchObject({ ok: true });
+    expect(sentMemo(s)).toBe('Deposit 1049 · café');
+    // What was signed is that very body.
+    const { bodyBytes, authInfoBytes } = onlySent(s);
+    expect(s.signed).toEqual([
+      signDocBytes({ bodyBytes, authInfoBytes, chainId: NETWORK.chainId, accountNumber: 7n }),
+    ]);
+    // Every simulation, at review and right before signing, carried it too.
+    expect(s.simulatedMemos.length).toBeGreaterThan(1);
+    expect(new Set(s.simulatedMemos)).toEqual(new Set(['Deposit 1049 · café']));
+  });
+
+  it('signs the same bytes as before when the memo is empty or only spaces', async () => {
+    const before = setup();
+    await before.call('send.submit', submitFrom(await quoteOf(before)));
+    expect(before.sent).toHaveLength(1);
+    for (const memo of ['', '   ']) {
+      const s = setup();
+      const quote = await quoteOf(s, { memo });
+      expect(quote).not.toHaveProperty('memo');
+      expect(await s.call('send.submit', submitFrom(quote))).toMatchObject({ ok: true });
+      expect(s.signed).toEqual(before.signed);
+      expect(s.sent).toEqual(before.sent);
+    }
+  });
+
+  it.each([
+    // 2-byte, 3-byte and 4-byte characters: the limit counts bytes, not characters.
+    ['é', 2],
+    ['€', 3],
+    ['🐝', 4],
+  ])('allows 256 bytes of UTF-8 and refuses 257, with %s', async (char, size) => {
+    const fill = char.repeat(Math.floor(256 / size));
+    const full = fill + 'a'.repeat(256 - Buffer.byteLength(fill));
+    expect(Buffer.byteLength(full)).toBe(256);
+    const s = setup();
+    const quote = await quoteOf(s, { memo: full });
+    expect(await s.call('send.submit', submitFrom(quote))).toMatchObject({ ok: true });
+    expect(sentMemo(s)).toBe(full);
+
+    const over = `${full}a`;
+    // Far fewer than 256 characters, and still too long.
+    expect(Array.from(over).length).toBeLessThan(256);
+    const other = setup();
+    expect(await prepareWith(other, over)).toBe('memo-too-long');
+    expect(await submitWith(other, quote, over)).toBe('memo-too-long');
+    expect(other.calls.simulate).toBe(0);
+    expect(other.calls.sign).toBe(0);
+  });
+
+  it('allows 256 plain characters and refuses 257', async () => {
+    const s = setup();
+    expect(await prepareWith(s, 'x'.repeat(256))).toBe('ok');
+    expect(await prepareWith(s, 'x'.repeat(257))).toBe('memo-too-long');
+  });
+
+  it.each([
+    ['a line break', '\n'],
+    ['a carriage return', '\r'],
+    ['a tab', '\t'],
+    ['a NUL', '\u0000'],
+    ['a line separator', '\u2028'],
+    ['a zero-width space', '\u200B'],
+    ['a zero-width joiner', '\u200D'],
+    ['a right-to-left override', '\u202E'],
+    ['a byte order mark', '\uFEFF'],
+    ['a no-break space', '\u00A0'],
+    ['an ideographic space', '\u3000'],
+    ['a Hangul filler', '\u3164'],
+    ['a private-use character', '\uE000'],
+    ['a lone surrogate', '\uD800'],
+  ])('refuses a memo with %s inside, at review and at submit', async (_, char) => {
+    const memo = `12${char}34`;
+    const s = setup();
+    expect(await prepareWith(s, memo)).toBe('memo-characters');
+    expect(await submitWith(s, await quoteOf(s), memo)).toBe('memo-characters');
+    expect(s.calls.sign).toBe(0);
+    expect(s.calls.broadcast).toBe(0);
+  });
+
+  it('refuses a recovery phrase as memo, however it is spelled, and signs nothing', async () => {
+    const spelled = `  ${PHRASE_12.toUpperCase().replace(/ /g, '   ')}`;
+    for (const memo of [PHRASE_12, PHRASE_24, spelled]) {
+      const s = setup();
+      const res = await s.call('send.prepare', prepareReq({ memo }));
+      expect(outcome(res)).toBe('memo-phrase');
+      // The refusal never repeats the phrase.
+      expect(JSON.stringify(res)).not.toContain('abandon');
+      expect(s.calls.simulate).toBe(0);
+    }
+    // Words that are not a valid phrase are an ordinary memo.
+    const s = setup();
+    const quote = await quoteOf(s, { memo: `${'abandon '.repeat(11)}abandon` });
+    expect(await s.call('send.submit', submitFrom(quote))).toMatchObject({ ok: true });
+  });
+
+  it('refuses a bad memo at submit even when the review let it through', async () => {
+    const s = setup();
+    const quote = await quoteOf(s, { memo: '1049' });
+    expect(await submitWith(s, quote, PHRASE_12)).toBe('memo-phrase');
+    expect(await submitWith(s, quote, 'x'.repeat(257))).toBe('memo-too-long');
+    expect(await submitWith(s, quote, '10\n49')).toBe('memo-characters');
+    // Not as a quote gives it: the quote's memo is always trimmed.
+    expect(await submitWith(s, quote, ' 1049')).toBe('bad_request');
+    expect(await submitWith(s, quote, '1049 ')).toBe('bad_request');
+    for (const memo of [1049, null, ['1049']]) {
+      expect(await submitWith(s, quote, memo)).toBe('bad_request');
+      expect(await prepareWith(s, memo)).toBe('bad_request');
+    }
+    expect(s.calls.sign).toBe(0);
+    expect(s.calls.broadcast).toBe(0);
   });
 });
