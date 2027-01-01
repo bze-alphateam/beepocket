@@ -73,8 +73,13 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           version="$(node -p "require('./packages/extension/package.json').version")"
-          if [ "$TAG" != "v$version" ]; then
-            echo "tag $TAG does not match packages/extension/package.json version $version (expected v$version)" >&2
+          # A release candidate (v1.2.3-rc1) carries the version it is a candidate for.
+          base="$TAG"
+          if [[ "$TAG" =~ ^(v.+)-rc[1-9][0-9]*$ ]]; then
+            base="${BASH_REMATCH[1]}"
+          fi
+          if [ "$base" != "v$version" ]; then
+            echo "tag $TAG does not match packages/extension/package.json version $version (expected v$version or v$version-rcN)" >&2
             exit 1
           fi
           echo "tag $TAG matches version $version"
