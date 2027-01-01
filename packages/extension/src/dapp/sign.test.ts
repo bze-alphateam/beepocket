@@ -903,6 +903,15 @@ describe('sendTx', () => {
     expect(t.answerOf(a.id)).toMatchObject({ error: { code: 'invalid-request', message: words } });
   });
 
+  it('passes on a node text that only looks like a refusal, as the node said it', async () => {
+    const t = await rig();
+    await t.connect();
+    const log = 'address bze1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq is blacklisted';
+    t.node.broadcast.mockRejectedValueOnce(new BroadcastError(7, 'custom', log));
+    const a = await t.ask('sendTx', params());
+    expect(t.answerOf(a.id)).toMatchObject({ error: { code: 'invalid-request', message: log } });
+  });
+
   it('refuses a node reply without a proper 32-byte hash', async () => {
     const t = await rig();
     await t.connect();

@@ -4,6 +4,7 @@ import type { ChainClient, Clock, Pool } from './net';
 import {
   DENOM_CONFIG_ONE,
   HttpStatusError,
+  MAX_GAS_SURCHARGE,
   SimulationError,
   TransportError,
   UnexpectedResponseError,
@@ -470,7 +471,9 @@ export class FeeEstimator {
     const configs = await Promise.all(denoms.map((denom) => this.chain.denomConfig(denom)));
     const surcharges = new Map<string, Rate>();
     denoms.forEach((denom, i) => {
-      const surcharge = configs[i]?.gasSurcharge ?? 0n;
+      const read = configs[i]?.gasSurcharge ?? 0n;
+      // Never above the chain's cap, whatever the client hands back.
+      const surcharge = read > MAX_GAS_SURCHARGE ? MAX_GAS_SURCHARGE : read;
       if (surcharge > 0n) surcharges.set(denom, { num: surcharge, den: DENOM_CONFIG_ONE });
     });
     return surcharges;
@@ -553,6 +556,8 @@ export class FeeEstimator {
       const rate = fraction(num, den);
       const surcharge = fraction(sNum, sDen);
       if (typeof denom !== 'string' || !rate || !surcharge) return null;
+      // A surcharge above the chain's cap of 2 was never stored by this code: not this entry's.
+      if (surcharge.num > 2n * surcharge.den) return null;
       rates.set(denom, rate);
       if (surcharge.num > 0n) surcharges.set(denom, surcharge);
     }

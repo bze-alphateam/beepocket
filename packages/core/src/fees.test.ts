@@ -588,6 +588,17 @@ describe('gas surcharge', () => {
     },
   );
 
+  it('prices a surcharge above the chain cap of 2 exactly as 2', async () => {
+    for (const surcharge of [2n * ONE + 1n, 50n * ONE]) {
+      const fees = estimator(
+        chainWith([deepPool], { foreignGasUsed, surcharges: { [X]: surcharge } }),
+      );
+      const result = await estimate(fees, balances);
+      expect(result.options.find((o) => o.denom === X)?.amount).toBe(4_950n);
+      expect(minimumFee(await fees.feeData(), X, 300_000n)).toBe(4_500n);
+    }
+  });
+
   it('rounds the surcharge up, never down', async () => {
     const data = await estimator(
       chainWith([deepPool], { surcharges: { [X]: ONE / 2n } }),
@@ -727,6 +738,17 @@ describe('FeeEstimator cache', () => {
     [
       'a row without a surcharge (the older shape)',
       { fetchedAt: 1_000_000, nativeDenom: NATIVE, rates: [[NATIVE, '1', '100']] },
+    ],
+    [
+      'a surcharge above the chain cap of 2',
+      {
+        fetchedAt: 1_000_000,
+        nativeDenom: NATIVE,
+        rates: [
+          [NATIVE, '1', '100', '0', '1'],
+          [X, '1', '200', '2000000000000000001', '1000000000000000000'],
+        ],
+      },
     ],
     [
       'a surcharge with a zero denominator',

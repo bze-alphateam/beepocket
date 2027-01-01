@@ -765,8 +765,13 @@ describe('send.submit', () => {
 
   it('leaves any other node text as the node said it', () => {
     for (const code of ['tx-rejected', 'simulation-failed']) {
-      const message = 'insufficient fee; got: 1ubze required: 2ubze';
-      expect(errorText({ code, message }, 'BZE')).toBe(message);
+      for (const message of [
+        'insufficient fee; got: 1ubze required: 2ubze',
+        // Blacklisted, but not a denom: not the blocked-token refusal.
+        'address bze1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq is blacklisted',
+      ]) {
+        expect(errorText({ code, message }, 'BZE')).toBe(message);
+      }
     }
   });
 

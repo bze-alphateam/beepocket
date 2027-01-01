@@ -78,6 +78,9 @@ export interface DenomConfig {
 /** 1 in the 18-decimal fixed point of `DenomConfig`. */
 export const DENOM_CONFIG_ONE = 10n ** 18n;
 
+/** The chain caps a gas surcharge at 2: a node reporting more is read as 2. */
+export const MAX_GAS_SURCHARGE = 2n * DENOM_CONFIG_ONE;
+
 /** A token with no config, or read from a node that does not know configs: nothing extra. */
 export const NO_DENOM_CONFIG: DenomConfig = { transferFee: 0n, gasSurcharge: 0n };
 
@@ -221,6 +224,11 @@ const GRPC_NOT_FOUND = 5;
 const FACTORY_PREFIX = 'factory/';
 const FIXED_POINT_DIGITS = 18;
 const FIXED_POINT = /^(\d{1,20})(?:\.(\d{1,18}))?$/;
+
+/** A gas surcharge no higher than the chain allows, so a node cannot inflate every fee. */
+function capped(surcharge: bigint): bigint {
+  return surcharge > MAX_GAS_SURCHARGE ? MAX_GAS_SURCHARGE : surcharge;
+}
 
 /** `"0.500000000000000000"` as 18-decimal fixed point, exactly; anything else is an error. */
 function fixedPoint(raw: unknown, path: string): bigint {
@@ -441,9 +449,8 @@ export class RestChainClient implements ChainClient {
       const config = v.object(v.field(v.object(body, '$'), 'config', '$'), 'config');
       return {
         transferFee: fixedPoint(v.field(config, 'transfer_fee', 'config'), 'config.transfer_fee'),
-        gasSurcharge: fixedPoint(
-          v.field(config, 'gas_surcharge', 'config'),
-          'config.gas_surcharge',
+        gasSurcharge: capped(
+          fixedPoint(v.field(config, 'gas_surcharge', 'config'), 'config.gas_surcharge'),
         ),
       };
     } catch {

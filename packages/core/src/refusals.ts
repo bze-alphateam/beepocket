@@ -14,7 +14,7 @@ export type ChainRefusal =
 
 const PATTERNS: readonly (readonly [ChainRefusal, readonly string[]])[] = [
   ['channel-stopped', ['ibc transfers on this channel are stopped']],
-  ['denom-blocked', ['is blacklisted']],
+  ['denom-blocked', ['denom is blacklisted']],
   ['quota-exceeded', ['exceeds quota', 'quota exceeded']],
   ['message-paused', ['circuit breaker disables execution of this message']],
 ];

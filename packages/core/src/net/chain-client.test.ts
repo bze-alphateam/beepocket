@@ -369,6 +369,27 @@ describe('RestChainClient.denomConfig', () => {
     });
   });
 
+  it.each(['2.000000000000000001', '50.000000000000000000', '99999999999999999999'])(
+    'reads a surcharge of %s as the chain cap of 2',
+    async (surcharge) => {
+      const body = structuredClone(denomConfigMain.body);
+      body.config.gas_surcharge = surcharge;
+      const t = mainnet().on('GET', denomConfigMain.path, json(200, body));
+      expect((await new RestChainClient(t, MAINNET).denomConfig(VDL)).gasSurcharge).toBe(
+        2_000_000_000_000_000_000n,
+      );
+    },
+  );
+
+  it('keeps a surcharge of exactly 2', async () => {
+    const body = structuredClone(denomConfigMain.body);
+    body.config.gas_surcharge = '2.000000000000000000';
+    const t = mainnet().on('GET', denomConfigMain.path, json(200, body));
+    expect((await new RestChainClient(t, MAINNET).denomConfig(VDL)).gasSurcharge).toBe(
+      2_000_000_000_000_000_000n,
+    );
+  });
+
   it('is no config on a node before v8.3.0 (501 Not Implemented)', async () => {
     const t = mainnet().replay(f(denomConfigOld));
     expect(await new RestChainClient(t, MAINNET).denomConfig(VDL)).toEqual(NO_DENOM_CONFIG);
