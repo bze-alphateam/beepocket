@@ -37,7 +37,7 @@ import { PasswordGate } from '../lock/PasswordGate';
 import { applyOverride, pricingOf, priceText, type AppliedFee } from '../send/Advanced';
 import { feeText } from '../send/format';
 import { feeKey, FeeSheet } from '../send/Sheets';
-import { requestBadge, type Answer } from './answers';
+import { endingOf, requestBadge, type Answer } from './answers';
 import { useArmed } from './armed';
 import { siteName } from './ConnectedSitesScreen';
 import { useFirstToken } from './theme';
@@ -342,8 +342,8 @@ export function SignScreen({ view, done, queue }: SignScreenProps) {
     // Whatever comes next, the screen stays inert until the worker's next view is on screen.
     if (res.ok) {
       await done({
+        ...endingOf(approve, res.value),
         kind: 'sign',
-        approved: approve,
         origin: view.origin,
         label: view.signer.label,
         fee,

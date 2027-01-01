@@ -1301,3 +1301,124 @@ describe('the request window after an answer', () => {
     expect(answers()).toBe(1);
   });
 });
+
+describe('the request window after an Approve the wallet refused', () => {
+  const NO_NODE = {
+    code: 'invalid-request',
+    message: 'The network did not answer. Try again in a moment.',
+  };
+  const NOT_CONNECTED = { code: 'not-connected', message: 'This site is not connected.' };
+  const EMPTY = { head: null, count: 0, origins: [] };
+  const NONE: CurrentRequest = { status: 'none' };
+
+  /** The window with `views` in turn, the last one kept; polls are fired by hand. */
+  const refusedRig = (views: CurrentRequest[], refused: { code: string; message: string }) => {
+    const polls: (() => void)[] = [];
+    const t = rig(
+      {
+        ...base,
+        'dapp.current': () => ok((views.length > 1 ? views.shift() : views[0]) ?? NONE),
+        'dapp.answer': () => ok({ refused }),
+        'dapp.queue': () => ok(EMPTY),
+      },
+      undefined,
+      (_ms, fn) => {
+        polls.push(fn);
+        return () => undefined;
+      },
+    );
+    const poll = () =>
+      act(() => {
+        for (const fn of polls) fn();
+      });
+    return { ...t, poll };
+  };
+  const title = (host: HTMLElement) => host.querySelector('h1')?.textContent;
+
+  it('says nothing was signed and why, and waits to be closed when nothing else waits', async () => {
+    const t = refusedRig([{ ...SIGN, count: 1 }, { status: 'none' }], NO_NODE);
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await settle();
+    expect(title(t.host)).toBe(en['dapp.refused.sign']);
+    expect(t.host.textContent).toContain(NO_NODE.message);
+    expect(t.host.textContent).not.toContain(en['dapp.done.approved']);
+    // Neither the answer nor the poll that finds the queue empty closes it.
+    await t.poll();
+    await settle();
+    expect(t.close).not.toHaveBeenCalled();
+    expect(title(t.host)).toBe(en['dapp.refused.sign']);
+    fireEvent(button(t.host, en['dapp.refused.close']), 'click');
+    await settle();
+    expect(t.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('says nothing was signed while another request waits, and shows it on request', async () => {
+    const t = refusedRig(
+      [
+        { ...SIGN, count: 2 },
+        { ...CONNECT, id: 'r2', ticket: 'k-r2', count: 1 },
+      ],
+      NOT_CONNECTED,
+    );
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await settle();
+    expect(title(t.host)).toBe(en['dapp.refused.sign']);
+    expect(t.host.textContent).toContain(en['dapp.refused.notConnected']);
+    expect(t.host.textContent).not.toContain(en['dapp.done.approved']);
+    expect(t.host.textContent).not.toContain(en['dapp.connect.sees']);
+    fireEvent(button(t.host, en['dapp.refused.next']), 'click');
+    await settle();
+    await settle();
+    expect(t.host.textContent).toContain(en['dapp.connect.sees']);
+    expect(t.close).not.toHaveBeenCalled();
+  });
+
+  it('says the site was not connected and why, and waits to be closed', async () => {
+    const t = refusedRig([{ ...CONNECT, count: 1 }, { status: 'none' }], NOT_CONNECTED);
+    await settle();
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Connect'), 'click');
+    await settle();
+    await settle();
+    expect(title(t.host)).toBe(en['dapp.refused.connect']);
+    expect(t.host.textContent).toContain(en['dapp.refused.network']);
+    expect(t.host.textContent).not.toContain(en['dapp.done.connected']);
+    await t.poll();
+    await settle();
+    expect(t.close).not.toHaveBeenCalled();
+    fireEvent(button(t.host, en['dapp.refused.close']), 'click');
+    await settle();
+    expect(t.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('says the site was not connected while another request waits, and shows it on request', async () => {
+    const t = refusedRig(
+      [
+        { ...CONNECT, count: 2 },
+        { ...SIGN, count: 1 },
+      ],
+      NOT_CONNECTED,
+    );
+    await settle();
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Connect'), 'click');
+    await settle();
+    await settle();
+    expect(title(t.host)).toBe(en['dapp.refused.connect']);
+    expect(t.host.textContent).not.toContain(en['dapp.done.connected']);
+    expect(button(t.host, 'Approve')).toBeUndefined();
+    fireEvent(button(t.host, en['dapp.refused.next']), 'click');
+    await settle();
+    await settle();
+    expect(button(t.host, 'Approve')).toBeDefined();
+    expect(t.close).not.toHaveBeenCalled();
+  });
+});

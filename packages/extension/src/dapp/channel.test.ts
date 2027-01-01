@@ -388,7 +388,7 @@ describe('connect and getKey, wallet unlocked', () => {
   it('answers rejected when the user cancels', async () => {
     const t = await rig();
     const a = await t.ask('connect', chainId());
-    await t.answer(a.id, { approve: false });
+    expect(await t.answer(a.id, { approve: false })).toEqual({ ok: true, value: {} });
     expect(one(t.answersFor(a.id))).toMatchObject({ error: { code: 'rejected' } });
     const profile = await t.wallet.getProfile();
     expect(profile.ok && profile.value.sites.mainnet).toEqual({});
@@ -451,6 +451,35 @@ describe('connect and getKey, wallet unlocked', () => {
       error: { code: 'unknown_address' },
     });
     expect(await t.dapp.current()).toMatchObject({ status: 'connect', id: a.id });
+  });
+});
+
+describe('a Connect that the last check refuses', () => {
+  it('tells the window the site was not connected; the page hears what it hears today', async () => {
+    const t = await rig();
+    const a = await t.ask('connect', chainId());
+    expect(await t.dapp.current()).toMatchObject({ status: 'connect', id: a.id });
+    // The network switches while the window is open.
+    t.setNetwork('testnet');
+    const res = await t.answer(a.id, { approve: true, index: 0 });
+    expect(res).toEqual({ ok: true, value: { refused: NOT_CONNECTED } });
+    expect(one(t.answersFor(a.id))).toEqual({ id: a.id, error: NOT_CONNECTED });
+    const profile = await t.wallet.getProfile();
+    expect(profile.ok && profile.value.sites).toEqual({ mainnet: {}, testnet: {} });
+    expect(await t.dapp.queue()).toMatchObject({ count: 0 });
+  });
+
+  it('says so too while another request waits, which keeps waiting', async () => {
+    const t = await rig();
+    const a = await t.ask('connect', chainId());
+    const other = t.site('https://other.example', 2, 'doc-2');
+    const b = await t.ask('connect', chainId(), other);
+    t.setNetwork('testnet');
+    const res = await t.answer(a.id, { approve: true, index: 0 });
+    expect(res).toEqual({ ok: true, value: { refused: NOT_CONNECTED } });
+    expect(one(t.answersFor(a.id))).toEqual({ id: a.id, error: NOT_CONNECTED });
+    expect(t.answersFor(b.id)).toEqual([]);
+    expect(await t.dapp.queue()).toMatchObject({ count: 1, headId: b.id });
   });
 });
 

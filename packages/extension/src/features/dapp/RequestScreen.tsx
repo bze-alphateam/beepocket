@@ -9,7 +9,7 @@ import { useHomeEnv } from '../home/env';
 import { useLockEnv } from '../lock/env';
 import { UnlockPanel } from '../lock/UnlockScreen';
 import { feeText } from '../send/format';
-import type { Answer } from './answers';
+import { refusalReason, type Answer } from './answers';
 import { ConnectScreen } from './ConnectScreen';
 import { SignScreen } from './SignScreen';
 
@@ -45,25 +45,21 @@ function Answered({ answer, waiting }: { answer: Answer | null; waiting: number 
     );
   }
   const site = hostOf(answer.origin);
-  const title = !answer.approved
+  const approved = answer.status === 'approved';
+  const title = !approved
     ? t('dapp.done.rejected')
     : answer.kind === 'sign'
       ? t('dapp.done.approved')
       : t('dapp.done.connected');
-  const sub = !answer.approved
+  const sub = !approved
     ? t('dapp.done.rejectSub', { site })
     : answer.kind === 'sign'
       ? t('dapp.done.signSub', { site })
       : t('dapp.done.connectSub', { site, label: answer.label });
   return (
     <Layout>
-      <ResultLayout
-        status={answer.approved ? 'ok' : 'bad'}
-        title={title}
-        sub={sub}
-        actions={status}
-      >
-        {answer.approved && answer.kind === 'sign' ? (
+      <ResultLayout status={approved ? 'ok' : 'bad'} title={title} sub={sub} actions={status}>
+        {approved && answer.kind === 'sign' ? (
           <DetailCard
             rows={[
               [t('dapp.done.from'), answer.label],
@@ -76,6 +72,46 @@ function Answered({ answer, waiting }: { answer: Answer | null; waiting: number 
       </ResultLayout>
     </Layout>
   );
+}
+
+type Refused = Extract<Answer, { status: 'refused' }>;
+
+interface RefusedAnswerProps {
+  answer: Refused;
+  /** Another request waits: the button shows it, else it closes the window. */
+  waiting: boolean;
+  onDone: () => void;
+}
+
+/**
+ * An approval the wallet refused at its last check: nothing was signed or connected, and why.
+ * It stays until the user moves on, whether or not another request waits.
+ */
+function RefusedAnswer({ answer, waiting, onDone }: RefusedAnswerProps) {
+  return (
+    <Layout>
+      <ResultLayout
+        status="bad"
+        title={answer.kind === 'sign' ? t('dapp.refused.sign') : t('dapp.refused.connect')}
+        sub={refusalReason(answer.kind, answer.refusal)}
+        actions={
+          <Button onClick={onDone}>
+            {waiting ? t('dapp.refused.next') : t('dapp.refused.close')}
+          </Button>
+        }
+      >
+        <SiteCard origin={answer.origin} />
+      </ResultLayout>
+    </Layout>
+  );
+}
+
+/** Whether a request other than the refused one (answered with `ticket`) waits. */
+function othersWait(view: CurrentRequest | null, ticket: string, live: number | null): boolean {
+  if (live !== null && live > 0) return true;
+  if (view === null || view.status === 'none') return false;
+  if (view.status === 'connect' || view.status === 'sign') return view.ticket !== ticket;
+  return true;
 }
 
 /**
@@ -107,6 +143,12 @@ export function RequestScreen({ close }: RequestScreenProps) {
   const cancelNext = useRef<() => void>(() => undefined);
   const [load, setLoad] = useState<Load>({ status: 'loading' });
   const closed = useRef(false);
+  /**
+   * A refused approval on screen, with the ticket it was answered with. While it is shown the
+   * window never closes by itself: the user reads it first.
+   */
+  const [refused, setRefused] = useState<{ answer: Refused; ticket: string } | null>(null);
+  const holding = useRef(false);
 
   // Requests that arrive while one is on screen only change the count, never the view.
   const [live, setLive] = useState<number | null>(null);
@@ -124,6 +166,11 @@ export function RequestScreen({ close }: RequestScreenProps) {
       }
       const view = res.value;
       if (view.status === 'none') {
+        if (holding.current) {
+          setLive(null);
+          setLoad({ status: 'ready', view });
+          return;
+        }
         if (!closed.current) {
           closed.current = true;
           close();
@@ -188,10 +235,28 @@ export function RequestScreen({ close }: RequestScreenProps) {
   const count = live ?? ready?.count;
   /** Resolves once the worker's next view is on screen; the answered screen is inert till then. */
   const answeredThen = (ticket: string, answer: Answer | undefined) => {
-    answered.current = answer ?? null;
+    if (answer?.status === 'refused') {
+      holding.current = true;
+      answered.current = null;
+      setRefused({ answer, ticket });
+    } else {
+      answered.current = answer ?? null;
+    }
     return refresh(ticket);
   };
+  /** The user read the refusal: on to the next request, or the window closes. */
+  const moveOn = () => {
+    holding.current = false;
+    setRefused(null);
+    cancelNext.current();
+    setNext(null);
+    void refresh();
+  };
 
+  if (refused !== null) {
+    const waiting = othersWait(ready, refused.ticket, live);
+    return <RefusedAnswer answer={refused.answer} waiting={waiting} onDone={moveOn} />;
+  }
   if (next !== null) return <Answered answer={answered.current} waiting={next} />;
   if (load.status === 'loading') {
     return (
