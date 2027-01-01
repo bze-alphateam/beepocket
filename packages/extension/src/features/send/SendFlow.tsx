@@ -8,12 +8,7 @@ import {
 } from '@beepocket/core';
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../../i18n';
-import {
-  ErrorCodes,
-  type BookMatch,
-  type TokenBalances,
-  type WalletAddress,
-} from '../../protocol';
+import { ErrorCodes, type BookMatch, type TokenBalances, type WalletAddress } from '../../protocol';
 import { SendErrorCodes, type FeeOverride, type SendQuote } from '../../protocol/send';
 import { WalletErrorCodes } from '../../protocol/wallet';
 import { useClient } from '../../popup/client-context';
