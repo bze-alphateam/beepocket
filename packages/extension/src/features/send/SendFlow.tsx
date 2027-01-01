@@ -8,7 +8,7 @@ import {
 } from '@beepocket/core';
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../../i18n';
-import type { BookMatch, TokenBalances, WalletAddress } from '../../protocol';
+import { ErrorCodes, type BookMatch, type TokenBalances, type WalletAddress } from '../../protocol';
 import { SendErrorCodes, type FeeOverride, type SendQuote } from '../../protocol/send';
 import { WalletErrorCodes } from '../../protocol/wallet';
 import { useClient } from '../../popup/client-context';
@@ -361,6 +361,9 @@ function Flow({ route, loaded }: { route: SendRoute; loaded: Loaded }) {
       } else if (sent.error.code === SendErrorCodes.pendingSend) {
         // Nothing was signed: stay on Review and say why.
         setError(sent.error);
+      } else if (sent.error.code === ErrorCodes.transport) {
+        // The worker's answer was lost, not its work: the send may be out, with no hash to show.
+        finish({ kind: 'unconfirmed', explorerUrl: null, lost: true });
       } else {
         finish(failedWith(sent.error, quote.token.symbol));
       }

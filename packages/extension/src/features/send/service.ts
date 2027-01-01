@@ -367,13 +367,18 @@ export class SendService {
     );
     const sent = await this.broadcast(txRaw, hash, earlier, ctx.height);
     if (!sent.ok) return sent;
-    await this.deps.wallet.rearm();
+    try {
+      await this.deps.wallet.rearm();
+    } catch {
+      // The send is out: a lock timer that did not restart must not read as a failed send.
+    }
     return sent;
   }
 
   /**
    * The node's answer, read for what it proves. Only a refusal of a send that never went out
-   * before is a failure; anything that may still land is an unknown outcome with the local hash.
+   * before is a failure; anything that may still land, an unexpected error included, is an
+   * unknown outcome with the local hash.
    */
   private async broadcast(
     txRaw: Uint8Array,
@@ -400,7 +405,7 @@ export class SendService {
       }
       const problem = nodeProblem(e);
       if (problem) return problem;
-      throw e;
+      return unknown;
     }
   }
 

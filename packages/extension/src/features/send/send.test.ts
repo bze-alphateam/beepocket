@@ -170,6 +170,10 @@ function setup(opts: Options = {}) {
     broadcastError: null as Error | null,
     /** The hash the node answers a broadcast with; null answers the real hash of the bytes. */
     broadcastHash: null as string | null,
+    /** What restarting the lock timers throws, if anything. */
+    rearmError: null as Error | null,
+    /** What a write to session storage throws, if anything. */
+    sessionError: null as Error | null,
     /** null: the address is not on chain yet; an error: the lookup fails with it. */
     account:
       opts.account === undefined
@@ -297,7 +301,10 @@ function setup(opts: Options = {}) {
     clock: { now: () => control.now, sleep: () => Promise.resolve() },
     session: {
       get: (k: string) => Promise.resolve(session.get(k)),
-      set: (k: string, v: unknown) => Promise.resolve(void session.set(k, v)),
+      set: (k: string, v: unknown) =>
+        control.sessionError
+          ? Promise.reject(control.sessionError)
+          : Promise.resolve(void session.set(k, v)),
       setMany: (items: Record<string, unknown>) => {
         for (const [k, v] of Object.entries(items)) session.set(k, v);
         return Promise.resolve();
@@ -325,7 +332,7 @@ function setup(opts: Options = {}) {
     },
     rearm: () => {
       calls.rearm++;
-      return Promise.resolve();
+      return control.rearmError ? Promise.reject(control.rearmError) : Promise.resolve();
     },
   } as unknown as WalletService;
 
@@ -866,6 +873,43 @@ describe('send.submit', () => {
       });
       expect(s.calls.broadcast).toBe(1);
     }
+  });
+
+  it('reports an unknown outcome with the hash when the broadcast throws unexpectedly', async () => {
+    for (const error of [new Error('bug'), new TypeError('x is undefined')]) {
+      const s = setup();
+      const quote = await quoteOf(s);
+      s.control.broadcastError = error;
+      const res = await s.call('send.submit', submitFrom(quote));
+      expect(res).toEqual({
+        ok: true,
+        value: { txHash: txHash(s.sent[0] ?? new Uint8Array()), unconfirmed: true },
+      });
+      expect(s.calls.broadcast).toBe(1);
+    }
+  });
+
+  it('still reports the send when something throws after the broadcast', async () => {
+    const s = setup();
+    const quote = await quoteOf(s);
+    s.control.rearmError = new Error('lock timers gone');
+    expect(await s.call('send.submit', submitFrom(quote))).toEqual({
+      ok: true,
+      value: { txHash: txHash(s.sent[0] ?? new Uint8Array()) },
+    });
+    expect(s.calls.broadcast).toBe(1);
+    expect(s.calls.rearm).toBe(1);
+  });
+
+  it('fails an unexpected error before the broadcast, and sends nothing', async () => {
+    const s = setup();
+    const quote = await quoteOf(s);
+    s.control.sessionError = new Error('storage full');
+    expect(await s.call('send.submit', submitFrom(quote))).toMatchObject({
+      ok: false,
+      error: { code: 'internal' },
+    });
+    expect(s.calls.broadcast).toBe(0);
   });
 
   it('signs the canonical fee even when the request spells numbers with leading zeros', async () => {
