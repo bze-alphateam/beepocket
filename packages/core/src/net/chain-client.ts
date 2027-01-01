@@ -193,6 +193,12 @@ export interface ChainClient {
 }
 
 const BASE_ACCOUNT = '/cosmos.auth.v1beta1.BaseAccount';
+/**
+ * An account's `@type` as the chain writes it, `/<package>.<Name>`. Anything else (empty, too
+ * long, garbage) is a malformed answer, not an account of another type.
+ */
+const ACCOUNT_TYPE_URL = /^\/[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*\.[A-Z][A-Za-z0-9_]*$/;
+const MAX_TYPE_URL_LENGTH = 128;
 const SECP256K1_PUBKEY = '/cosmos.crypto.secp256k1.PubKey';
 const MAX_PAGES = 1000;
 /** The most balances read for one address: past it, the list is cut short instead of read on. */
@@ -275,7 +281,12 @@ export class RestChainClient implements ChainClient {
     if (body === null) return null;
     const account = v.object(v.field(v.object(body, '$'), 'account', '$'), 'account');
     const type = v.string(v.field(account, '@type', 'account'), 'account.@type');
-    if (type !== BASE_ACCOUNT) throw new UnsupportedAccountError(type);
+    if (type !== BASE_ACCOUNT) {
+      if (type.length > MAX_TYPE_URL_LENGTH || !ACCOUNT_TYPE_URL.test(type)) {
+        throw new UnexpectedResponseError('account.@type', 'expected an account type URL');
+      }
+      throw new UnsupportedAccountError(type);
+    }
     const pubKey = v.nullable(
       v.field(account, 'pub_key', 'account'),
       'account.pub_key',
