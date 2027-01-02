@@ -1573,12 +1573,11 @@ function wrappedRows(
 function messageCharge(p: Parts): string | null {
   const said = [p.spent, p.pays].filter((t): t is string => t !== undefined);
   const unread = p.pays === COST_LINE_UNREAD || p.pays === LOCK_LINE_UNREAD;
-  if ((p.level === 'unknown' || p.unreadable || p.costUnread) && !unread) {
-    said.push(
-      p.spent === undefined
-        ? "what this costs couldn't be read"
-        : 'its amount may not be read as shown',
-    );
+  if (!unread && p.spent === undefined && (p.level === 'unknown' || p.unreadable || p.costUnread)) {
+    said.push("what this costs couldn't be read");
+  } else if (!unread && p.costUnread) {
+    // An amount written in a way the chain may read as another number than the one shown.
+    said.push('its amount may not be read as shown');
   }
   if (said.length === 0) return null;
   const [first = '', ...rest] = said;

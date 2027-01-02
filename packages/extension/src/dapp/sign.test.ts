@@ -882,7 +882,11 @@ describe('an Approve that the last check refuses', () => {
     const r = await review(t);
     // The node stops answering between the review and the Approve.
     t.node.estimate = () => Promise.reject(new TransportError('unreachable'));
-    const res = await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    const res = await t.answer(r.id, {
+      approve: true,
+      fee: feeFor(r.view),
+      reviewKey: r.view.reviewKey,
+    });
     expect(res).toEqual({ ok: true, value: { refused: NO_NODE } });
     expect(t.answerOf(r.id)).toEqual({ id: r.id, error: NO_NODE });
     expect(t.signedOf(r.id)).toBeUndefined();
@@ -898,7 +902,11 @@ describe('an Approve that the last check refuses', () => {
     const r = await review(t);
     const next = await t.ask('signDirect', request({ memo: 'second' }).params);
     t.node.account = null;
-    const res = await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    const res = await t.answer(r.id, {
+      approve: true,
+      fee: feeFor(r.view),
+      reviewKey: r.view.reviewKey,
+    });
     const unfunded = { code: 'invalid-request', message: 'Fund this address first.' };
     expect(res).toEqual({ ok: true, value: { refused: unfunded } });
     expect(t.answerOf(r.id)).toEqual({ id: r.id, error: unfunded });
@@ -915,7 +923,11 @@ describe('an Approve that the last check refuses', () => {
       p.sites.mainnet = {};
       return p;
     });
-    const res = await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    const res = await t.answer(r.id, {
+      approve: true,
+      fee: feeFor(r.view),
+      reviewKey: r.view.reviewKey,
+    });
     expect(res).toEqual({ ok: true, value: { refused: NOT_CONNECTED } });
     expect(t.answerOf(r.id)).toEqual({ id: r.id, error: NOT_CONNECTED });
   });
@@ -924,7 +936,9 @@ describe('an Approve that the last check refuses', () => {
     const t = await rig();
     await t.connect();
     const r = await review(t);
-    expect(await t.answer(r.id, { approve: true, fee: feeFor(r.view) })).toEqual({
+    expect(
+      await t.answer(r.id, { approve: true, fee: feeFor(r.view), reviewKey: r.view.reviewKey }),
+    ).toEqual({
       ok: true,
       value: {},
     });
@@ -938,10 +952,15 @@ describe('an Approve that the last check refuses', () => {
     const changed = await t.answer(r.id, {
       approve: true,
       fee: { denom: 'ubze', amount: '1', gasLimit: r.view.fee.gasLimit },
+      reviewKey: r.view.reviewKey,
     });
     expect(changed).toMatchObject({ ok: false, error: { code: 'review-changed' } });
     await t.wallet.weakLock();
-    const locked = await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    const locked = await t.answer(r.id, {
+      approve: true,
+      fee: feeFor(r.view),
+      reviewKey: r.view.reviewKey,
+    });
     expect(locked).toMatchObject({ ok: false, error: { code: 'needs-password' } });
     expect(t.answerOf(r.id)).toBeUndefined();
     expect(await t.dapp.queue()).toMatchObject({ count: 1, headId: r.id });
