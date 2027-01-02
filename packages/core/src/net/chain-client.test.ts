@@ -1196,4 +1196,113 @@ describe('RestChainClient costs kept on chain', () => {
       path: 'publisher.address',
     });
   });
+
+  const daoAddress = 'bze1vtad8680vhdfqvxx0f2yaxa6agdylelm92sm6p';
+  const daoConfig = {
+    min_quorum: '0.500000000000000000',
+    threshold: '0.500000000000000000',
+    proposal_cost: coin('1000000'),
+    proposal_deposit: { denom: VDL, amount: '5000000' },
+    deposit_refund_policy: 'ONLY_PASSED',
+    cost_destination: 'BURN',
+    kept_deposit_destination: 'TREASURY',
+  };
+  const daoAnswer = (config: object, id = '3') => ({
+    dao: { id, address: daoAddress, admin: daoAddress, name: 'Builders', config },
+  });
+
+  it("reads what a DAO charges for a proposal, null for a DAO that doesn't exist", async () => {
+    const t = mainnet().on('GET', '/bze/dao/dao/3', json(200, daoAnswer(daoConfig)));
+    expect(await new RestChainClient(t, MAINNET).dao(3n)).toEqual({
+      id: 3n,
+      address: daoAddress,
+      proposalCost: { denom: 'ubze', amount: 1_000_000n },
+      proposalDeposit: { denom: VDL, amount: 5_000_000n },
+      costDestination: 'burn',
+      depositRefund: 'only-passed',
+      keptDepositDestination: 'treasury',
+    });
+    const none = mainnet().on('GET', '/bze/dao/dao/3', NOT_FOUND);
+    expect(await new RestChainClient(none, MAINNET).dao(3n)).toBeNull();
+  });
+
+  it('reads an absent or zero DAO charge as none, and enums written as numbers', async () => {
+    const config = {
+      ...daoConfig,
+      proposal_cost: null,
+      proposal_deposit: { denom: '', amount: '0' },
+      deposit_refund_policy: 2,
+      cost_destination: 1,
+      kept_deposit_destination: 0,
+    };
+    const t = mainnet().on('GET', '/bze/dao/dao/3', json(200, daoAnswer(config)));
+    expect(await new RestChainClient(t, MAINNET).dao(3n)).toMatchObject({
+      proposalCost: null,
+      proposalDeposit: null,
+      costDestination: 'treasury',
+      depositRefund: 'never',
+      keptDepositDestination: 'burn',
+    });
+  });
+
+  it.each([
+    ['another DAO', daoAnswer(daoConfig, '4'), 'dao.id'],
+    [
+      'a cost it cannot read',
+      daoAnswer({ ...daoConfig, proposal_cost: coin('1e6') }),
+      'dao.config.proposal_cost.amount',
+    ],
+    [
+      'a deposit in a malformed denom',
+      daoAnswer({ ...daoConfig, proposal_deposit: { denom: 'x', amount: '5' } }),
+      'dao.config.proposal_deposit.denom',
+    ],
+    [
+      'an unknown destination',
+      daoAnswer({ ...daoConfig, cost_destination: 'COMMUNITY_POOL' }),
+      'dao.config.cost_destination',
+    ],
+    [
+      'an unknown refund policy',
+      daoAnswer({ ...daoConfig, deposit_refund_policy: 7 }),
+      'dao.config.deposit_refund_policy',
+    ],
+  ])('refuses a DAO answer with %s', async (_, body, path) => {
+    const t = mainnet().on('GET', '/bze/dao/dao/3', json(200, body));
+    const read = new RestChainClient(t, MAINNET).dao(3n);
+    await expect(read).rejects.toBeInstanceOf(UnexpectedResponseError);
+    await expect(read).rejects.toMatchObject({ path });
+  });
+
+  it('reads the DAO creation fee', async () => {
+    const t = mainnet().on(
+      'GET',
+      '/bze/dao/params',
+      json(200, { params: { max_sr_per_dao: '5', dao_creation_fee: coin('100000000') } }),
+    );
+    expect(await new RestChainClient(t, MAINNET).daoParams()).toEqual({
+      daoCreationFee: { denom: 'ubze', amount: 100_000_000n },
+    });
+  });
+
+  it("reads a token's holder reward, null when it has none, and checks the token", async () => {
+    const path = `/bze/rewards/denom_reward?denom=${encodeURIComponent(VDL)}`;
+    const answer = { staking_denom: VDL, lock: 3, min_stake: '1000000', staked_amount: '0' };
+    const t = mainnet().on('GET', path, json(200, { denom_reward: answer }));
+    expect(await new RestChainClient(t, MAINNET).denomReward(VDL)).toEqual({
+      stakingDenom: VDL,
+      lock: 3,
+      minStake: 1_000_000n,
+    });
+    const none = mainnet().on('GET', path, NOT_FOUND);
+    expect(await new RestChainClient(none, MAINNET).denomReward(VDL)).toBeNull();
+    const other = mainnet().on(
+      'GET',
+      path,
+      json(200, { denom_reward: { ...answer, staking_denom: 'ubze' } }),
+    );
+    await expect(new RestChainClient(other, MAINNET).denomReward(VDL)).rejects.toMatchObject({
+      path: 'denom_reward.staking_denom',
+    });
+  });
 });

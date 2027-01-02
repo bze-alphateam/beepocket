@@ -193,6 +193,9 @@ async function rig(options: { local?: FakeArea } = {}) {
       publisher: () => Promise.reject(new Error('not read')),
       rewardsParams: () => Promise.reject(new Error('not read')),
       cointrunkParams: () => Promise.reject(new Error('not read')),
+      dao: () => Promise.reject(new Error('not read')),
+      daoParams: () => Promise.reject(new Error('not read')),
+      denomReward: () => Promise.reject(new Error('not read')),
     },
     fees: {
       estimate: (params) => {
