@@ -178,10 +178,13 @@ export function RequestScreen({ close }: RequestScreenProps) {
 
   /**
    * `from` is the ticket of the request just answered: when any other instance takes its place
-   * (even under the same id), "Next request" shows first and its screen starts afresh.
+   * (even under the same id), "Next request" shows first and its screen starts afresh. Only that
+   * read, the answer's own, runs while an answer is out; every other one is passive (`from`
+   * left out) and goes through `passiveRefresh`.
    */
   const refresh = useCallback(
-    async (from?: string, passive = false) => {
+    async (from?: string) => {
+      const passive = from === undefined;
       let sent: number;
       let res: Result<CurrentRequest>;
       // An answer went out meanwhile: what a passive read says may be out of date. It asks
@@ -233,7 +236,7 @@ export function RequestScreen({ close }: RequestScreenProps) {
       missed.current = true;
       return;
     }
-    void refresh(undefined, true);
+    void refresh();
   }, [refresh]);
 
   // Runs again when `close` changes: passive, so it never cuts into an answer that is out.
@@ -309,7 +312,7 @@ export function RequestScreen({ close }: RequestScreenProps) {
     setRefused(null);
     cancelNext.current();
     setNext(null);
-    void refresh();
+    passiveRefresh();
   };
 
   if (refused !== null) {
@@ -340,7 +343,7 @@ export function RequestScreen({ close }: RequestScreenProps) {
           <Button
             onClick={() => {
               setLoad({ status: 'loading' });
-              void refresh();
+              passiveRefresh();
             }}
           >
             {t('dapp.retry')}
@@ -356,7 +359,7 @@ export function RequestScreen({ close }: RequestScreenProps) {
         <UnlockPanel
           noImport
           subtitle={t('dapp.locked.subtitle', { site: view.origin })}
-          onUnlocked={() => void refresh()}
+          onUnlocked={passiveRefresh}
         />
       );
     case 'unlock':
@@ -365,7 +368,7 @@ export function RequestScreen({ close }: RequestScreenProps) {
           <main class="bp-dapp">
             <h1>{t('dapp.unlock.title', { site: view.origin })}</h1>
             <p class="bp-dapp-sub">{t('dapp.unlock.sub')}</p>
-            <PasswordGate onUnlocked={() => void refresh()} />
+            <PasswordGate onUnlocked={passiveRefresh} />
           </main>
         </Layout>
       );

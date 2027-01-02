@@ -1793,4 +1793,46 @@ describe('the request window while an answer is out', () => {
     expect(t.host.querySelector('h1')?.textContent).toBe(en['dapp.refused.sign']);
     expect(t.close).not.toHaveBeenCalled();
   });
+
+  it('never closes the window mid-answer with the read that moving on from a refusal makes', async () => {
+    const moving = gate();
+    const out = gate();
+    const refused = { refused: { code: 'invalid-request', message: 'x' } };
+    const t = scriptRig([ok({ ...SIGN, count: 2 }), ok(R2), moving, ok(NONE)], [ok(refused), out]);
+    await settle();
+    await settle();
+    await approve(t.host);
+    await t.timers();
+    fireEvent(button(t.host, en['dapp.refused.next']), 'click');
+    await settle();
+    // The next request is already on screen: the user connects it while that read is out.
+    expect(t.host.textContent).toContain(en['dapp.connect.sees']);
+    fireEvent(button(t.host, 'Connect'), 'click');
+    await settle();
+    await moving.open(ok(NONE));
+    await settle();
+    await settle();
+    expect(t.close).not.toHaveBeenCalled();
+    expect(t.host.textContent).toContain(en['dapp.connect.sees']);
+  });
+
+  it('reads again when a lock change read straddles an answer that changed nothing', async () => {
+    const locking = gate();
+    const unlock: CurrentRequest = { status: 'unlock', origin: SIGN.origin };
+    const t = scriptRig(
+      [ok({ ...SIGN, count: 1 }), locking, ok(unlock)],
+      [fail('internal', 'The wallet could not sign.')],
+    );
+    await settle();
+    await settle();
+    await t.lock();
+    await approve(t.host);
+    expect(t.host.textContent).toContain(en['dapp.sign.failed']);
+    // The lock read began before Approve and comes back with what it found then.
+    await locking.open(ok({ ...SIGN, count: 1 }));
+    await settle();
+    await settle();
+    expect(t.reads()).toBe(3);
+    expect(t.host.textContent).toContain(en['dapp.unlock.title'].replace('{site}', SIGN.origin));
+  });
 });
