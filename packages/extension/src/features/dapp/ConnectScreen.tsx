@@ -30,12 +30,17 @@ export interface ConnectScreenProps {
    * screen; the screen sends nothing more until then.
    */
   done: (answer?: Answer) => Promise<void>;
+  /**
+   * Runs an answer from sending it until what comes next is on screen (or it failed): the window
+   * keeps this view meanwhile.
+   */
+  hold: (run: () => Promise<void>) => Promise<void>;
   /** Requests waiting in all, this one included; 2 or more shows "1 of N". */
   queue?: number | undefined;
 }
 
 /** Canvas `W-Connect`: the site, one address to pick, what the site gets, Cancel and Connect. */
-export function ConnectScreen({ view, done, queue }: ConnectScreenProps) {
+export function ConnectScreen({ view, done, hold, queue }: ConnectScreenProps) {
   const client = useClient();
   const token = useFirstToken();
   const { balances } = useBalances(token?.denom ?? null, view.network);
@@ -50,7 +55,7 @@ export function ConnectScreen({ view, done, queue }: ConnectScreenProps) {
     setBusy(true);
     setFailed(false);
     try {
-      await send(approve);
+      await hold(() => send(approve));
     } finally {
       setBusy(false);
     }

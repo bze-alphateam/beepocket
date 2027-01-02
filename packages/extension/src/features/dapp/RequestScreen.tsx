@@ -9,7 +9,7 @@ import { useHomeEnv } from '../home/env';
 import { useLockEnv } from '../lock/env';
 import { UnlockPanel } from '../lock/UnlockScreen';
 import { feeText } from '../send/format';
-import { refusalReason, type Answer } from './answers';
+import { refusalWords, type Answer } from './answers';
 import { ConnectScreen } from './ConnectScreen';
 import { SignScreen } from './SignScreen';
 
@@ -76,10 +76,19 @@ function Answered({ answer, waiting }: { answer: Answer | null; waiting: number 
 
 type Refused = Extract<Answer, { status: 'refused' }>;
 
+/** A refusal on screen: the ticket it answered, and whether what comes next is known yet. */
+interface RefusedShown {
+  answer: Refused;
+  ticket: string;
+  known: boolean;
+}
+
 interface RefusedAnswerProps {
   answer: Refused;
   /** Another request waits: the button shows it, else it closes the window. */
   waiting: boolean;
+  /** What comes next is known: until then the button waits. */
+  known: boolean;
   onDone: () => void;
 }
 
@@ -87,19 +96,24 @@ interface RefusedAnswerProps {
  * An approval the wallet refused at its last check: nothing was signed or connected, and why.
  * It stays until the user moves on, whether or not another request waits.
  */
-function RefusedAnswer({ answer, waiting, onDone }: RefusedAnswerProps) {
+function RefusedAnswer({ answer, waiting, known, onDone }: RefusedAnswerProps) {
+  const words = refusalWords(answer.kind, answer.refusal);
   return (
     <Layout>
       <ResultLayout
         status="bad"
         title={answer.kind === 'sign' ? t('dapp.refused.sign') : t('dapp.refused.connect')}
-        sub={refusalReason(answer.kind, answer.refusal)}
         actions={
-          <Button onClick={onDone}>
+          <Button disabled={!known} onClick={onDone}>
             {waiting ? t('dapp.refused.next') : t('dapp.refused.close')}
           </Button>
         }
       >
+        {/* Approve is gone from under the user: the reason is read out at once. */}
+        <div class="bp-dapp-refused" role="alert">
+          <p>{words.line}</p>
+          {words.detail !== null && <p class="bp-dapp-refused-detail">{words.detail}</p>}
+        </div>
         <SiteCard origin={answer.origin} />
       </ResultLayout>
     </Layout>
@@ -147,8 +161,18 @@ export function RequestScreen({ close }: RequestScreenProps) {
    * A refused approval on screen, with the ticket it was answered with. While it is shown the
    * window never closes by itself: the user reads it first.
    */
-  const [refused, setRefused] = useState<{ answer: Refused; ticket: string } | null>(null);
+  const [refused, setRefused] = useState<RefusedShown | null>(null);
   const holding = useRef(false);
+  /**
+   * An answer is out. The worker took the request out of the queue before it finishes, so what
+   * the poll, a lock change or the expiry timer would read says nothing yet: they wait. One that
+   * came meanwhile (`missed`) asks again once the answer is settled, unless it moved on already.
+   */
+  const answering = useRef(false);
+  const missed = useRef(false);
+  const moved = useRef(false);
+  /** Counts the answers sent, so a read that started before one is known to be out of date. */
+  const answers = useRef(0);
 
   // Requests that arrive while one is on screen only change the count, never the view.
   const [live, setLive] = useState<number | null>(null);
@@ -158,8 +182,14 @@ export function RequestScreen({ close }: RequestScreenProps) {
    * (even under the same id), "Next request" shows first and its screen starts afresh.
    */
   const refresh = useCallback(
-    async (from?: string) => {
+    async (from?: string, passive = false) => {
+      const sent = answers.current;
       const res = await client.call('dapp.current', {});
+      // An answer went out meanwhile: what this read says may already be out of date.
+      if (passive && (answering.current || answers.current !== sent)) {
+        if (answering.current) missed.current = true;
+        return;
+      }
       if (!res.ok) {
         setLoad({ status: 'failed' });
         return;
@@ -193,14 +223,20 @@ export function RequestScreen({ close }: RequestScreenProps) {
     },
     [client, close, scheduler],
   );
+  /** What the poll, a lock change and the expiry timer ask: never while an answer is out. */
+  const passiveRefresh = useCallback(() => {
+    if (answering.current) {
+      missed.current = true;
+      return;
+    }
+    void refresh(undefined, true);
+  }, [refresh]);
 
   useEffect(() => {
     void refresh();
     // Any change of the lock (here or in the toolbar popup) can change what the head needs.
-    return events.subscribe(() => {
-      void refresh();
-    });
-  }, [events, refresh]);
+    return events.subscribe(passiveRefresh);
+  }, [events, refresh, passiveRefresh]);
 
   const ready = load.status === 'ready' ? load.view : null;
   const shown = useRef<CurrentRequest | null>(null);
@@ -209,10 +245,8 @@ export function RequestScreen({ close }: RequestScreenProps) {
   // An expired request leaves the view by itself; the worker answers it `expired`.
   useEffect(() => {
     if (expiresAt === undefined) return undefined;
-    return scheduler.after(Math.max(expiresAt - clock.now(), 0) + 50, () => {
-      void refresh();
-    });
-  }, [expiresAt, scheduler, clock, refresh]);
+    return scheduler.after(Math.max(expiresAt - clock.now(), 0) + 50, passiveRefresh);
+  }, [expiresAt, scheduler, clock, passiveRefresh]);
   useEffect(
     () => () => {
       cancelNext.current();
@@ -226,23 +260,44 @@ export function RequestScreen({ close }: RequestScreenProps) {
         void client.call('dapp.queue', {}).then((res) => {
           if (!res.ok) return;
           // The request on screen left the queue (its page gave up on it): show the next one.
-          if (res.value.count === 0 || headLeft(shown.current, res.value)) void refresh();
-          else setLive(res.value.count);
+          if (res.value.count === 0 || headLeft(shown.current, res.value)) passiveRefresh();
+          else if (!answering.current) setLive(res.value.count);
         });
       }),
-    [client, scheduler, refresh],
+    [client, scheduler, passiveRefresh],
   );
   const count = live ?? ready?.count;
   /** Resolves once the worker's next view is on screen; the answered screen is inert till then. */
-  const answeredThen = (ticket: string, answer: Answer | undefined) => {
-    if (answer?.status === 'refused') {
-      holding.current = true;
-      answered.current = null;
-      setRefused({ answer, ticket });
-    } else {
+  const answeredThen = async (ticket: string, answer: Answer | undefined) => {
+    moved.current = true;
+    if (answer?.status !== 'refused') {
       answered.current = answer ?? null;
+      await refresh(ticket);
+      return;
     }
-    return refresh(ticket);
+    holding.current = true;
+    answered.current = null;
+    setRefused({ answer, ticket, known: false });
+    try {
+      await refresh(ticket);
+    } finally {
+      setRefused((r) => (r === null ? null : { ...r, known: true }));
+    }
+  };
+  /** Runs one answer of the screen on view, from sending it to what comes next. */
+  const hold = async (run: () => Promise<void>) => {
+    answers.current++;
+    answering.current = true;
+    missed.current = false;
+    moved.current = false;
+    try {
+      await run();
+    } finally {
+      answering.current = false;
+      // Asked meanwhile, and the answer left the window as it was (it failed): ask now.
+      if (missed.current && !moved.current) void refresh();
+      missed.current = false;
+    }
   };
   /** The user read the refusal: on to the next request, or the window closes. */
   const moveOn = () => {
@@ -254,8 +309,14 @@ export function RequestScreen({ close }: RequestScreenProps) {
   };
 
   if (refused !== null) {
-    const waiting = othersWait(ready, refused.ticket, live);
-    return <RefusedAnswer answer={refused.answer} waiting={waiting} onDone={moveOn} />;
+    return (
+      <RefusedAnswer
+        answer={refused.answer}
+        waiting={othersWait(ready, refused.ticket, live)}
+        known={refused.known}
+        onDone={moveOn}
+      />
+    );
   }
   if (next !== null) return <Answered answer={answered.current} waiting={next} />;
   if (load.status === 'loading') {
@@ -310,6 +371,7 @@ export function RequestScreen({ close }: RequestScreenProps) {
           key={view.ticket}
           view={view}
           queue={count}
+          hold={hold}
           done={(a) => answeredThen(view.ticket, a)}
         />
       );
@@ -319,6 +381,7 @@ export function RequestScreen({ close }: RequestScreenProps) {
           key={view.ticket}
           view={view}
           queue={count}
+          hold={hold}
           done={(a) => answeredThen(view.ticket, a)}
         />
       );

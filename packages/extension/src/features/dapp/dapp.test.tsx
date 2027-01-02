@@ -9,6 +9,7 @@ import {
   ok,
   type CurrentRequest,
   type Method,
+  type QueueView,
   type RequestView,
   type Result,
 } from '../../protocol';
@@ -50,6 +51,7 @@ function rig(
   handlers: Partial<Record<Method, Handler>>,
   after: Scheduler['after'] = () => () => undefined,
   every: Scheduler['every'] = () => () => undefined,
+  subscribe: (fn: () => void) => () => void = () => () => undefined,
 ) {
   const call = vi.fn((method: Method, req: unknown) => {
     const handler = handlers[method];
@@ -73,7 +75,7 @@ function rig(
   } as unknown as HomeEnv;
   const lockEnv = {
     clock: { now: () => 0, sleep: () => Promise.resolve() },
-    events: { subscribe: () => () => undefined },
+    events: { subscribe },
   };
   void act(() => undefined);
   const { host } = render(
@@ -1308,18 +1310,19 @@ describe('the request window after an Approve the wallet refused', () => {
     message: 'The network did not answer. Try again in a moment.',
   };
   const NOT_CONNECTED = { code: 'not-connected', message: 'This site is not connected.' };
-  const EMPTY = { head: null, count: 0, origins: [] };
+  const EMPTY: QueueView = { head: null, count: 0, origins: [] };
   const NONE: CurrentRequest = { status: 'none' };
 
   /** The window with `views` in turn, the last one kept; polls are fired by hand. */
   const refusedRig = (views: CurrentRequest[], refused: { code: string; message: string }) => {
     const polls: (() => void)[] = [];
+    const queue: { value: QueueView } = { value: EMPTY };
     const t = rig(
       {
         ...base,
         'dapp.current': () => ok((views.length > 1 ? views.shift() : views[0]) ?? NONE),
         'dapp.answer': () => ok({ refused }),
-        'dapp.queue': () => ok(EMPTY),
+        'dapp.queue': () => ok(queue.value),
       },
       undefined,
       (_ms, fn) => {
@@ -1331,7 +1334,7 @@ describe('the request window after an Approve the wallet refused', () => {
       act(() => {
         for (const fn of polls) fn();
       });
-    return { ...t, poll };
+    return { ...t, poll, queue };
   };
   const title = (host: HTMLElement) => host.querySelector('h1')?.textContent;
 
@@ -1343,7 +1346,7 @@ describe('the request window after an Approve the wallet refused', () => {
     await settle();
     await settle();
     expect(title(t.host)).toBe(en['dapp.refused.sign']);
-    expect(t.host.textContent).toContain(NO_NODE.message);
+    expect(t.host.querySelector('[role=alert]')?.textContent).toBe(en['dapp.refused.offline']);
     expect(t.host.textContent).not.toContain(en['dapp.done.approved']);
     // Neither the answer nor the poll that finds the queue empty closes it.
     await t.poll();
@@ -1419,6 +1422,202 @@ describe('the request window after an Approve the wallet refused', () => {
     await settle();
     await settle();
     expect(button(t.host, 'Approve')).toBeDefined();
+    expect(t.close).not.toHaveBeenCalled();
+  });
+
+  it('says the network switched for a signature refused on the wrong chain', async () => {
+    const t = refusedRig([{ ...SIGN, count: 1 }, NONE], {
+      code: 'wrong-chain',
+      message: 'BeePocket is on Testnet',
+    });
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await settle();
+    expect(title(t.host)).toBe(en['dapp.refused.sign']);
+    expect(t.host.querySelector('[role=alert]')?.textContent).toBe(en['dapp.refused.network']);
+  });
+
+  it('gives words it does not know a plain line, with them shortened beneath', async () => {
+    const words = `The sequence does not match ${'the account sequence '.repeat(20)}`;
+    const t = refusedRig([{ ...SIGN, count: 1 }, NONE], {
+      code: 'invalid-request',
+      message: words,
+    });
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await settle();
+    const alert = t.host.querySelector('[role=alert]');
+    expect(alert?.querySelector('p')?.textContent).toBe(en['dapp.refused.general']);
+    const detail = alert?.querySelector('.bp-dapp-refused-detail')?.textContent ?? '';
+    expect(detail.startsWith('The sequence does not match')).toBe(true);
+    expect(detail.endsWith('…')).toBe(true);
+    expect(detail.length).toBeLessThanOrEqual(160);
+  });
+
+  it('offers the next request once one arrives while a lone refusal is on screen', async () => {
+    const views: CurrentRequest[] = [{ ...SIGN, count: 1 }, NONE];
+    const t = refusedRig(views, NOT_CONNECTED);
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await settle();
+    expect(button(t.host, en['dapp.refused.close'])).toBeDefined();
+    const other = { ...CONNECT, id: 'r2', ticket: 'k-r2', count: 1 };
+    views[0] = other;
+    t.queue.value = { head: other.origin, headId: 'r2', headTicket: 'k-r2', count: 1, origins: [] };
+    await t.poll();
+    await settle();
+    expect(title(t.host)).toBe(en['dapp.refused.sign']);
+    fireEvent(button(t.host, en['dapp.refused.next']), 'click');
+    await settle();
+    await settle();
+    expect(t.host.textContent).toContain(en['dapp.connect.sees']);
+    expect(t.close).not.toHaveBeenCalled();
+  });
+
+  it('keeps its button waiting until the next view is known, even when that read fails', async () => {
+    let release: ((r: Result<unknown>) => void) | undefined;
+    let reads = 0;
+    const t = rig({
+      ...base,
+      'dapp.current': () => {
+        reads++;
+        if (reads === 1) return ok({ ...SIGN, count: 1 });
+        return new Promise<Result<unknown>>((resolve) => {
+          release = resolve;
+        }) as unknown as Result<unknown>;
+      },
+      'dapp.answer': () => ok({ refused: NO_NODE }),
+    });
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await settle();
+    expect(title(t.host)).toBe(en['dapp.refused.sign']);
+    expect(button(t.host, en['dapp.refused.close'])?.disabled).toBe(true);
+    await act(() => release?.(fail('internal', 'The wallet service did not answer.')));
+    await settle();
+    expect(title(t.host)).toBe(en['dapp.refused.sign']);
+    expect(button(t.host, en['dapp.refused.close'])?.disabled).toBe(false);
+    expect(t.close).not.toHaveBeenCalled();
+  });
+});
+
+describe('the request window while an answer is out', () => {
+  const EMPTY: QueueView = { head: null, count: 0, origins: [] };
+
+  /**
+   * The window over `views` in turn (the last one kept), with `dapp.answer` left open until
+   * `settle` is called with its reply. Polls, timers and lock events are fired by hand.
+   */
+  const heldRig = (views: CurrentRequest[]) => {
+    const polls: (() => void)[] = [];
+    const timers: (() => void)[] = [];
+    const locks: (() => void)[] = [];
+    let reply: ((r: Result<unknown>) => void) | undefined;
+    const t = rig(
+      {
+        ...base,
+        'dapp.current': () =>
+          ok((views.length > 1 ? views.shift() : views[0]) ?? { status: 'none' }),
+        'dapp.answer': () =>
+          new Promise<Result<unknown>>((resolve) => {
+            reply = resolve;
+          }) as unknown as Result<unknown>,
+        'dapp.queue': () => ok(EMPTY),
+      },
+      (_ms, fn) => {
+        timers.push(fn);
+        return () => undefined;
+      },
+      (_ms, fn) => {
+        polls.push(fn);
+        return () => undefined;
+      },
+      (fn) => {
+        locks.push(fn);
+        return () => undefined;
+      },
+    );
+    /** Everything that would ask the worker again by itself. */
+    const nudge = () =>
+      act(() => {
+        for (const fn of [...polls, ...timers, ...locks]) fn();
+      });
+    const reads = () => t.call.mock.calls.filter(([m]) => m === 'dapp.current').length;
+    const answer = (r: Result<unknown>) => act(() => reply?.(r));
+    return { ...t, nudge, reads, answer };
+  };
+
+  // Each case: the request, the button pressed, and a text only its own screen shows.
+  const cases: [string, CurrentRequest, string, string][] = [
+    ['an Approve', { ...SIGN, count: 1, expiresAt: 5_000 }, 'Approve', 'to Alex'],
+    ['a Reject', { ...SIGN, count: 1, expiresAt: 5_000 }, 'Reject', 'to Alex'],
+    ['a Connect', { ...CONNECT, count: 1, expiresAt: 5_000 }, 'Connect', en['dapp.connect.sees']],
+    ['a Cancel', { ...CONNECT, count: 1, expiresAt: 5_000 }, 'Cancel', en['dapp.connect.sees']],
+  ];
+  for (const [name, view, press, marker] of cases) {
+    it(`neither closes nor changes the view while ${name} is out`, async () => {
+      const t = heldRig([view, { status: 'none' }]);
+      await settle();
+      await settle();
+      await settle();
+      expect(t.host.textContent).toContain(marker);
+      fireEvent(button(t.host, press), 'click');
+      await settle();
+      const reads = t.reads();
+      // The worker already took the request out: the poll finds the queue empty.
+      await t.nudge();
+      await settle();
+      expect(t.close).not.toHaveBeenCalled();
+      expect(t.reads()).toBe(reads);
+      expect(t.host.textContent).toContain(marker);
+      await t.answer(ok({}));
+      await settle();
+      await settle();
+      expect(t.close).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it('shows the refusal once the held Approve comes back refused', async () => {
+    const t = heldRig([{ ...SIGN, count: 1, expiresAt: 5_000 }, { status: 'none' }]);
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await t.nudge();
+    await settle();
+    expect(t.close).not.toHaveBeenCalled();
+    await t.answer(ok({ refused: { code: 'not-connected', message: 'x' } }));
+    await settle();
+    await settle();
+    expect(t.host.querySelector('h1')?.textContent).toBe(en['dapp.refused.sign']);
+    expect(t.host.querySelector('[role=alert]')?.textContent).toBe(en['dapp.refused.notConnected']);
+    expect(t.close).not.toHaveBeenCalled();
+  });
+
+  it('asks again after a held Approve that failed, keeping the request and its error', async () => {
+    const t = heldRig([{ ...SIGN, count: 1, expiresAt: 5_000 }]);
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    const reads = t.reads();
+    await t.nudge();
+    await settle();
+    expect(t.reads()).toBe(reads);
+    await t.answer(fail('internal', 'The wallet could not sign.'));
+    await settle();
+    await settle();
+    expect(t.reads()).toBe(reads + 1);
+    expect(t.host.textContent).toContain(en['dapp.sign.failed']);
+    expect(t.host.querySelector('.bp-sign-big')).not.toBeNull();
     expect(t.close).not.toHaveBeenCalled();
   });
 });

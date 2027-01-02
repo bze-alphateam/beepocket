@@ -25,17 +25,54 @@ export function endingOf(approve: boolean, result: AnswerResult): Ending {
   return { status: approve ? 'approved' : 'rejected' };
 }
 
+/** The most of the wallet's or node's own words the window shows under its own line. */
+const MAX_DETAIL = 160;
+
+/** Why nothing was signed or connected: a plain line, and the raw words under it when they help. */
+export interface RefusalWords {
+  line: string;
+  detail: string | null;
+}
+
+/** The wallet's own sentences the site gets, in the window's words; null for any other. */
+function knownLine(message: string): string | null {
+  switch (message) {
+    case 'The network did not answer. Try again in a moment.':
+      return t('dapp.refused.offline');
+    case 'Fund this address first.':
+      return t('dapp.refused.unfunded');
+    case "This address can't pay the network fee.":
+      return t('dapp.refused.noFee');
+    case 'The request was not confirmed as trusted.':
+      return t('dapp.refused.untrusted');
+    case "This is a vesting account. BeePocket can't sign for it yet.":
+      return t('dapp.refused.vesting');
+    case "BeePocket can't sign for this kind of account yet.":
+      return t('dapp.refused.account');
+    default:
+      return null;
+  }
+}
+
 /**
  * Why nothing was signed or connected, in plain words. The site is told as little as before, so
  * a connect refused because the network switched only reads "not connected" there: the window
- * says what happened. Other refusals are already the wallet's plain words.
+ * says what happened. Words the window does not know (the node's or the verifier's) get a
+ * general line, with those words shortened beneath it.
  */
-export function refusalReason(kind: Answer['kind'], refusal: Refusal): string {
-  if (refusal.code === 'wrong-chain') return t('dapp.refused.network');
+export function refusalWords(kind: Answer['kind'], refusal: Refusal): RefusalWords {
+  if (refusal.code === 'wrong-chain') return { line: t('dapp.refused.network'), detail: null };
   if (refusal.code === 'not-connected') {
-    return kind === 'connect' ? t('dapp.refused.network') : t('dapp.refused.notConnected');
+    const line = kind === 'connect' ? t('dapp.refused.network') : t('dapp.refused.notConnected');
+    return { line, detail: null };
   }
-  return refusal.message;
+  const known = knownLine(refusal.message);
+  if (known !== null) return { line: known, detail: null };
+  const general = kind === 'connect' ? t('dapp.refused.generalConnect') : t('dapp.refused.general');
+  const words = refusal.message.trim();
+  if (words === '') return { line: general, detail: null };
+  const detail = words.length > MAX_DETAIL ? `${words.slice(0, MAX_DETAIL - 1).trimEnd()}…` : words;
+  return { line: general, detail };
 }
 
 /** The "1 of N" badge of a request window's header while others wait, else nothing. */
