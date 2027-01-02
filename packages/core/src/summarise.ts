@@ -1091,9 +1091,8 @@ async function allowanceLimit(
         const perPeriod = periodic.periodSpendLimit.length
           ? await l.coins(periodic.periodSpendLimit, true)
           : 'no limit';
-        const every = periodic.period ? `every ${periodText(periodic.period)}` : 'per period';
         return {
-          limit: `${overall.limit} in total, ${perPeriod} ${every}`,
+          limit: `${overall.limit} in total, ${perPeriod} every ${periodText(periodic.period)}`,
           expires: overall.expires,
         };
       }
