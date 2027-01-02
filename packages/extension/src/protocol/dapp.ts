@@ -12,6 +12,16 @@ export const DappProtocolCodes = {
   unknownSite: 'unknown-site',
 } as const;
 
+/**
+ * How an answer ended, for the request window. Empty: as the user asked (approved, or their own
+ * Reject). `refused`: the user approved, but the wallet's last check refused the request (the
+ * node did not answer, the network or the site changed), so nothing was signed or connected;
+ * it is what the site was told.
+ */
+export interface AnswerResult {
+  refused?: { code: string; message: string };
+}
+
 /** What the request window shows for the request that is waiting. */
 export type RequestView =
   /** Nothing waits: the window can close. */
@@ -76,8 +86,10 @@ export interface DappProtocol {
       fee?: ReviewedFee;
       /** The user ticked "I set this up myself and trust this address" (dangerous requests). */
       trusted?: boolean;
+      /** The `reviewKey` of the sign screen the user approved. */
+      reviewKey?: string;
     };
-    res: Record<string, never>;
+    res: AnswerResult;
   };
 }
 

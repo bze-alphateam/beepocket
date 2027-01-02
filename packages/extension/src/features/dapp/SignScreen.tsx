@@ -37,7 +37,7 @@ import { PasswordGate } from '../lock/PasswordGate';
 import { applyOverride, pricingOf, priceText, type AppliedFee } from '../send/Advanced';
 import { feeText } from '../send/format';
 import { feeKey, FeeSheet } from '../send/Sheets';
-import { requestBadge, type Answer } from './answers';
+import { endingOf, requestBadge, type Answer } from './answers';
 import { useArmed } from './armed';
 import { siteName } from './ConnectedSitesScreen';
 import { useFirstToken } from './theme';
@@ -49,6 +49,11 @@ export interface SignScreenProps {
    * screen; the screen sends nothing more until then.
    */
   done: (answer?: Answer) => Promise<void>;
+  /**
+   * Runs an answer from sending it until what comes next is on screen (or it failed): the window
+   * keeps this view meanwhile.
+   */
+  hold: (run: () => Promise<void>) => Promise<void>;
   /** Requests waiting in all, this one included; 2 or more shows "1 of N". */
   queue?: number | undefined;
 }
@@ -120,6 +125,7 @@ function Hero({ message: m, json }: { message: MsgSummary; json: string | undefi
           <span class="bp-sign-kind">{m.title}</span>
           <h2 class="bp-sign-big">{m.hero}</h2>
           {m.sub !== '' && <p class="bp-sign-sub">{m.sub}</p>}
+          {m.pays !== undefined && <p class="bp-sign-sub bp-sign-pays">{m.pays}</p>}
           {m.level === 'unknown' && (
             <p class="bp-sign-note bp-sign-note-warn" role="note">
               {t('dapp.sign.unchecked')}
@@ -157,6 +163,7 @@ function MessageRow(props: { message: MsgSummary; json: string | undefined; onOp
         <span class="bp-sign-row-text">
           <strong>{m.title}</strong>
           <span>{line}</span>
+          {!unreadable(m) && m.pays !== undefined && <span class="bp-sign-pays">{m.pays}</span>}
         </span>
         <Icon name="chevron-right" size={14} strokeWidth={2.2} />
       </button>
@@ -280,7 +287,7 @@ function highOf(check: SiteFeeCheck): HighSiteFee | undefined {
  * dangerous request, or one with a message BeePocket cannot show, needs the tick before Approve
  * works; the worker checks it again.
  */
-export function SignScreen({ view, done, queue }: SignScreenProps) {
+export function SignScreen({ view, done, hold, queue }: SignScreenProps) {
   const client = useClient();
   useFirstToken();
   const [picked, setPicked] = useState(feeKey(view.fee));
@@ -291,10 +298,15 @@ export function SignScreen({ view, done, queue }: SignScreenProps) {
   const [prefill, setPrefill] = useState<string | undefined>(undefined);
   // `null`: closed; `'all'`: the whole request; a number: that message.
   const [details, setDetails] = useState<number | 'all' | null>(null);
-  const [trusted, setTrusted] = useState(false);
+  // The tick holds for the summary it was given on: one that changed needs it again.
+  const [trustedKey, setTrustedKey] = useState<string | null>(null);
+  const trusted = trustedKey === view.reviewKey;
+  const setTrusted = (on: boolean) => {
+    setTrustedKey(on ? view.reviewKey : null);
+  };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { armed, guard } = useArmed();
+  const { armed, guard } = useArmed(view.reviewKey);
 
   // A fee token the signer can no longer pay with falls back to the worker's pick.
   const base = view.options.find((o) => feeKey(o) === picked) ?? view.fee;
@@ -316,7 +328,7 @@ export function SignScreen({ view, done, queue }: SignScreenProps) {
     setBusy(true);
     setError(null);
     try {
-      await send(approve);
+      await hold(() => send(approve));
     } finally {
       setBusy(false);
     }
@@ -338,12 +350,13 @@ export function SignScreen({ view, done, queue }: SignScreenProps) {
           }
         : {}),
       ...(approve && mustTrust ? { trusted: true } : {}),
+      ...(approve ? { reviewKey: view.reviewKey } : {}),
     });
     // Whatever comes next, the screen stays inert until the worker's next view is on screen.
     if (res.ok) {
       await done({
+        ...endingOf(approve, res.value),
         kind: 'sign',
-        approved: approve,
         origin: view.origin,
         label: view.signer.label,
         fee,
@@ -352,6 +365,9 @@ export function SignScreen({ view, done, queue }: SignScreenProps) {
       await done();
     } else if (res.error.code === SendErrorCodes.reviewChanged) {
       setError(t('dapp.sign.changed'));
+      await done();
+    } else if (res.error.code === SendErrorCodes.summaryChanged) {
+      setError(t('dapp.sign.summaryChanged'));
       await done();
     } else if (res.error.code === WalletErrorCodes.needsPassword) {
       await done();

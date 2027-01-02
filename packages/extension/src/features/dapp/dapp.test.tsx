@@ -1,4 +1,11 @@
-import { encodeMsgSend, rawJson, summarise, type AnyMsg } from '@beepocket/core';
+import {
+  encodeMsgSend,
+  rawJson,
+  summarise,
+  type AnyMsg,
+  type SummaryContext,
+} from '@beepocket/core';
+import { useState } from 'preact/hooks';
 import { act } from 'preact/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { en } from '../../i18n';
@@ -6,17 +13,26 @@ import { ClientProvider } from '../../popup/client-context';
 import { Router } from '../../popup/router';
 import {
   fail,
+  lockStateEvent,
   ok,
   type CurrentRequest,
+  type LockStateEvent,
   type Method,
+  type QueueView,
   type RequestView,
   type Result,
 } from '../../protocol';
 import type { Client } from '../../protocol/client';
 import { cleanup, fireEvent, render } from '../../ui/test-render';
 import { HomeEnvProvider, type HomeEnv, type Scheduler } from '../home/env';
-import { LockEnvProvider } from '../lock/env';
-import { grantMsg, nothingMsg } from '../../dapp/test-support';
+import { LockEnvProvider, type LockEnv } from '../lock/env';
+import {
+  articleMsg,
+  grantMsg,
+  nothingMsg,
+  proposalMsg,
+  startRaffleMsg,
+} from '../../dapp/test-support';
 import { RequestScreen } from './RequestScreen';
 
 afterEach(cleanup);
@@ -45,11 +61,15 @@ const BZE = {
 };
 
 type Handler = (req: unknown) => Result<unknown>;
+type LockListener = (event: LockStateEvent) => void;
+/** What the worker pushes when the wallet falls into the weak lock. */
+const WEAK_LOCK = lockStateEvent('weakLocked', null);
 
 function rig(
   handlers: Partial<Record<Method, Handler>>,
   after: Scheduler['after'] = () => () => undefined,
   every: Scheduler['every'] = () => () => undefined,
+  subscribe: LockEnv['events']['subscribe'] = () => () => undefined,
 ) {
   const call = vi.fn((method: Method, req: unknown) => {
     const handler = handlers[method];
@@ -73,22 +93,42 @@ function rig(
   } as unknown as HomeEnv;
   const lockEnv = {
     clock: { now: () => 0, sleep: () => Promise.resolve() },
-    events: { subscribe: () => () => undefined },
+    events: { subscribe },
   };
   void act(() => undefined);
+  let rerender: () => void = () => undefined;
+  /** As `routes.tsx` does: a fresh `close` on every render. */
+  function Here() {
+    const [, setRenders] = useState(0);
+    rerender = () => {
+      setRenders((n) => n + 1);
+    };
+    return (
+      <RequestScreen
+        close={() => {
+          close();
+        }}
+      />
+    );
+  }
   const { host } = render(
     <ClientProvider client={{ call } as unknown as Client}>
       <LockEnvProvider {...lockEnv}>
         <HomeEnvProvider env={env}>
-          <Router
-            table={{ here: () => <RequestScreen close={close} /> }}
-            initial={{ name: 'here' }}
-          />
+          <Router table={{ here: () => <Here /> }} initial={{ name: 'here' }} />
         </HomeEnvProvider>
       </LockEnvProvider>
     </ClientProvider>,
   );
-  return { host, call, close };
+  return {
+    host,
+    call,
+    close,
+    rerender: () =>
+      act(() => {
+        rerender();
+      }),
+  };
 }
 
 const settle = () =>
@@ -324,6 +364,7 @@ const SIGN: Extract<RequestView, { status: 'sign' }> = {
     dangers: [],
     memo: 'thanks',
   },
+  reviewKey: 'key-s1',
   rawJson: '[{"typeUrl":"/cosmos.bank.v1beta1.MsgSend"}]',
   messageJson: ['{"typeUrl":"/cosmos.bank.v1beta1.MsgSend"}'],
   locked: false,
@@ -398,9 +439,35 @@ describe('the sign screen', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: { denom: 'ubze', amount: '2000', gasLimit: '200000' },
     });
     expect(t.close).toHaveBeenCalled();
+  });
+
+  it('goes back to the review when what the request costs changed on Approve', async () => {
+    const changed = {
+      ...SIGN,
+      reviewKey: 'key-s2',
+      summary: {
+        ...SIGN.summary,
+        hero: '2 BZE',
+        messages: SIGN.summary.messages.map((m) => ({ ...m, hero: '2 BZE' })),
+      },
+    };
+    const views: RequestView[] = [SIGN, changed];
+    const t = rig({
+      ...base,
+      'dapp.current': () => ok(views.shift() ?? changed),
+      'dapp.answer': () => fail('summary-changed', 'What this request costs changed.'),
+    });
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await settle();
+    expect(t.host.querySelector('h1')?.textContent).not.toBe(en['dapp.done.approved']);
+    expect(t.host.querySelector('.bp-sign-big')?.textContent).toBe('2 BZE');
+    expect(t.host.textContent).toContain(en['dapp.sign.summaryChanged']);
   });
 
   it('approves with the fee token picked on the fee sheet', async () => {
@@ -421,6 +488,7 @@ describe('the sign screen', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       // The picked token's own gas limit, not the default fee's.
       fee: { denom: 'uother', amount: '500', gasLimit: '300000' },
     });
@@ -469,6 +537,7 @@ describe('the sign screen', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: {
         denom: 'ubze',
         amount: '9000',
@@ -523,6 +592,7 @@ describe('the sign screen', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       // The site's limit at 0.02 ubze per gas.
       fee: {
         denom: 'ubze',
@@ -645,6 +715,7 @@ describe('the sign screen', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: { denom: 'ubze', amount: '2500', gasLimit: '195000' },
     });
   });
@@ -709,6 +780,7 @@ describe('the sign screen', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: { denom: 'uother', amount: '500', gasLimit: '300000' },
     });
   });
@@ -791,7 +863,7 @@ const grant = (): AnyMsg => grantMsg(ME, OTHER, '/cosmos.bank.v1beta1.MsgSend');
 /** A sign view for the messages, summarised by core exactly as the worker does. */
 async function signView(
   messages: AnyMsg[],
-  options: { locked?: boolean } = {},
+  options: { locked?: boolean; costs?: Partial<SummaryContext['costs']> } = {},
 ): Promise<Extract<RequestView, { status: 'sign' }>> {
   const summary = await summarise(messages, {
     tokens: {
@@ -803,6 +875,18 @@ async function signView(
     fees: {
       tradebinParams: () => Promise.reject(new Error('not read')),
       tokenFactoryParams: () => Promise.reject(new Error('not read')),
+    },
+    costs: {
+      stakingReward: () => Promise.reject(new Error('not read')),
+      rewardSchedule: () => Promise.reject(new Error('not read')),
+      raffle: () => Promise.reject(new Error('not read')),
+      publisher: () => Promise.reject(new Error('not read')),
+      rewardsParams: () => Promise.reject(new Error('not read')),
+      cointrunkParams: () => Promise.reject(new Error('not read')),
+      dao: () => Promise.reject(new Error('not read')),
+      daoParams: () => Promise.reject(new Error('not read')),
+      denomReward: () => Promise.reject(new Error('not read')),
+      ...options.costs,
     },
     ownAddresses: [ME],
     addressBook: () => null,
@@ -828,7 +912,85 @@ const tick = (host: HTMLElement) =>
   found(host.querySelector<HTMLButtonElement>('[role=alert] [role=checkbox]'));
 const ticked = (host: HTMLElement) => tick(host).getAttribute('aria-checked') === 'true';
 
+describe('the sign screen: what a request charges', () => {
+  const dao = {
+    id: 3n,
+    address: OTHER,
+    proposalCost: { denom: 'ubze', amount: 1_000_000n },
+    proposalDeposit: { denom: 'ubze', amount: 5_000_000n },
+    costDestination: 'burn' as const,
+    depositRefund: 'always' as const,
+    keptDepositDestination: 'burn' as const,
+  };
+  const costs = {
+    dao: () => Promise.resolve(dao),
+    publisher: () => Promise.resolve(null),
+    cointrunkParams: () =>
+      Promise.resolve({ anonArticleCost: { denom: 'ubze', amount: 25_000_000n } }),
+  };
+  const cases: [string, AnyMsg, string][] = [
+    [
+      'a DAO proposal',
+      proposalMsg(ME, 3, 'Fund the team'),
+      'Currently costs 1.00 BZE, plus a 5.00 BZE deposit',
+    ],
+    ['an article', articleMsg(ME, 'BZE ships', 'https://news.example/a'), 'Costs 25.00 BZE'],
+    ['a new raffle', startRaffleMsg(ME, 'ubze', '1000000000'), 'Costs 1,000.00 BZE'],
+  ];
+
+  it.each(cases)('shows what %s charges on the main view', async (_, msg, pays) => {
+    const t = signRig(await signView([msg], { costs }));
+    await settle();
+    expect(t.host.querySelector('.bp-sign-pays')?.textContent).toBe(pays);
+    // Without opening the details.
+    expect(t.host.querySelector('dt')).toBeNull();
+  });
+
+  it('shows what each message charges in the list of several', async () => {
+    const view = await signView(
+      cases.map(([, msg]) => msg),
+      { costs },
+    );
+    const t = signRig(view);
+    await settle();
+    const rows = [...t.host.querySelectorAll<HTMLButtonElement>('ol .bp-sign-row')];
+    expect(rows).toHaveLength(3);
+    cases.forEach(([, , pays], i) => {
+      // In its own element, apart from the site's text.
+      expect(rows[i]?.querySelector('.bp-sign-pays')?.textContent).toBe(pays);
+    });
+  });
+
+  it('says on the main view when the cost could not be read', async () => {
+    const t = signRig(await signView([proposalMsg(ME, 3, 'Fund the team')]));
+    await settle();
+    expect(t.host.querySelector('.bp-sign-pays')?.textContent).toBe(
+      "What this costs couldn't be read",
+    );
+  });
+});
+
 describe('the sign screen: risk levels', () => {
+  it('drops the tick when the summary on screen changes', async () => {
+    const first = await signView([grant()]);
+    const changed = { ...first, reviewKey: 'key-s2' };
+    const views: RequestView[] = [first, changed];
+    const t = rig({
+      ...base,
+      'dapp.current': () => ok(views.shift() ?? changed),
+      'dapp.answer': () => fail('summary-changed', 'What this request costs changed.'),
+    });
+    await settle();
+    setTick(t.host);
+    await settle();
+    expect(disabled(t.host, 'Approve')).toBe(false);
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await settle();
+    expect(ticked(t.host)).toBe(false);
+    expect(disabled(t.host, 'Approve')).toBe(true);
+  });
+
   it('shows an unknown message by name with one note, and its raw message in Details', async () => {
     const t = signRig(await signView([nothingMsg()]));
     await settle();
@@ -870,6 +1032,7 @@ describe('the sign screen: risk levels', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: { denom: 'ubze', amount: '2000', gasLimit: '200000' },
       trusted: true,
     });
@@ -932,6 +1095,7 @@ describe('the sign screen: risk levels', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: { denom: 'ubze', amount: '2000', gasLimit: '200000' },
       trusted: true,
     });
@@ -1057,6 +1221,7 @@ describe('the sign screen: risk levels', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: { denom: 'ubze', amount: '2000', gasLimit: '200000' },
       trusted: true,
     });
@@ -1299,5 +1464,523 @@ describe('the request window after an answer', () => {
     await act(() => release?.());
     await settle();
     expect(answers()).toBe(1);
+  });
+});
+
+describe('the request window after an Approve the wallet refused', () => {
+  const NO_NODE = {
+    code: 'invalid-request',
+    message: 'The network did not answer. Try again in a moment.',
+  };
+  const NOT_CONNECTED = { code: 'not-connected', message: 'This site is not connected.' };
+  const EMPTY: QueueView = { head: null, count: 0, origins: [] };
+  const NONE: CurrentRequest = { status: 'none' };
+
+  /** The window with `views` in turn, the last one kept; polls are fired by hand. */
+  const refusedRig = (views: CurrentRequest[], refused: { code: string; message: string }) => {
+    const polls: (() => void)[] = [];
+    const queue: { value: QueueView } = { value: EMPTY };
+    const t = rig(
+      {
+        ...base,
+        'dapp.current': () => ok((views.length > 1 ? views.shift() : views[0]) ?? NONE),
+        'dapp.answer': () => ok({ refused }),
+        'dapp.queue': () => ok(queue.value),
+      },
+      undefined,
+      (_ms, fn) => {
+        polls.push(fn);
+        return () => undefined;
+      },
+    );
+    const poll = () =>
+      act(() => {
+        for (const fn of polls) fn();
+      });
+    return { ...t, poll, queue };
+  };
+  const title = (host: HTMLElement) => host.querySelector('h1')?.textContent;
+
+  it('says nothing was signed and why, and waits to be closed when nothing else waits', async () => {
+    const t = refusedRig([{ ...SIGN, count: 1 }, { status: 'none' }], NO_NODE);
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await settle();
+    expect(title(t.host)).toBe(en['dapp.refused.sign']);
+    expect(t.host.querySelector('[role=alert]')?.textContent).toBe(en['dapp.refused.offline']);
+    expect(t.host.textContent).not.toContain(en['dapp.done.approved']);
+    // Neither the answer nor the poll that finds the queue empty closes it.
+    await t.poll();
+    await settle();
+    expect(t.close).not.toHaveBeenCalled();
+    expect(title(t.host)).toBe(en['dapp.refused.sign']);
+    fireEvent(button(t.host, en['dapp.refused.close']), 'click');
+    await settle();
+    expect(t.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('says nothing was signed while another request waits, and shows it on request', async () => {
+    const t = refusedRig(
+      [
+        { ...SIGN, count: 2 },
+        { ...CONNECT, id: 'r2', ticket: 'k-r2', count: 1 },
+      ],
+      NOT_CONNECTED,
+    );
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await settle();
+    expect(title(t.host)).toBe(en['dapp.refused.sign']);
+    expect(t.host.textContent).toContain(en['dapp.refused.notConnected']);
+    expect(t.host.textContent).not.toContain(en['dapp.done.approved']);
+    expect(t.host.textContent).not.toContain(en['dapp.connect.sees']);
+    fireEvent(button(t.host, en['dapp.refused.next']), 'click');
+    await settle();
+    await settle();
+    expect(t.host.textContent).toContain(en['dapp.connect.sees']);
+    expect(t.close).not.toHaveBeenCalled();
+  });
+
+  it('says the site was not connected and why, and waits to be closed', async () => {
+    const t = refusedRig([{ ...CONNECT, count: 1 }, { status: 'none' }], NOT_CONNECTED);
+    await settle();
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Connect'), 'click');
+    await settle();
+    await settle();
+    expect(title(t.host)).toBe(en['dapp.refused.connect']);
+    expect(t.host.textContent).toContain(en['dapp.refused.network']);
+    expect(t.host.textContent).not.toContain(en['dapp.done.connected']);
+    await t.poll();
+    await settle();
+    expect(t.close).not.toHaveBeenCalled();
+    fireEvent(button(t.host, en['dapp.refused.close']), 'click');
+    await settle();
+    expect(t.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('says the site was not connected while another request waits, and shows it on request', async () => {
+    const t = refusedRig(
+      [
+        { ...CONNECT, count: 2 },
+        { ...SIGN, count: 1 },
+      ],
+      NOT_CONNECTED,
+    );
+    await settle();
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Connect'), 'click');
+    await settle();
+    await settle();
+    expect(title(t.host)).toBe(en['dapp.refused.connect']);
+    expect(t.host.textContent).not.toContain(en['dapp.done.connected']);
+    expect(button(t.host, 'Approve')).toBeUndefined();
+    fireEvent(button(t.host, en['dapp.refused.next']), 'click');
+    await settle();
+    await settle();
+    expect(button(t.host, 'Approve')).toBeDefined();
+    expect(t.close).not.toHaveBeenCalled();
+  });
+
+  it('says the network switched for a signature refused on the wrong chain', async () => {
+    const t = refusedRig([{ ...SIGN, count: 1 }, NONE], {
+      code: 'wrong-chain',
+      message: 'BeePocket is on Testnet',
+    });
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await settle();
+    expect(title(t.host)).toBe(en['dapp.refused.sign']);
+    expect(t.host.querySelector('[role=alert]')?.textContent).toBe(en['dapp.refused.network']);
+  });
+
+  it('gives words it does not know a plain line, with them shortened beneath', async () => {
+    const words = `The sequence does not match ${'the account sequence '.repeat(20)}`;
+    const t = refusedRig([{ ...SIGN, count: 1 }, NONE], {
+      code: 'invalid-request',
+      message: words,
+    });
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await settle();
+    const alert = t.host.querySelector('[role=alert]');
+    expect(alert?.querySelector('p')?.textContent).toBe(en['dapp.refused.general']);
+    const detail = alert?.querySelector('.bp-dapp-refused-detail')?.textContent ?? '';
+    expect(detail.startsWith('The sequence does not match')).toBe(true);
+    expect(detail.endsWith('…')).toBe(true);
+    expect(detail.length).toBeLessThanOrEqual(160);
+  });
+
+  it('offers the next request once one arrives while a lone refusal is on screen', async () => {
+    const views: CurrentRequest[] = [{ ...SIGN, count: 1 }, NONE];
+    const t = refusedRig(views, NOT_CONNECTED);
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await settle();
+    expect(button(t.host, en['dapp.refused.close'])).toBeDefined();
+    const other = { ...CONNECT, id: 'r2', ticket: 'k-r2', count: 1 };
+    views[0] = other;
+    t.queue.value = { head: other.origin, headId: 'r2', headTicket: 'k-r2', count: 1, origins: [] };
+    await t.poll();
+    await settle();
+    expect(title(t.host)).toBe(en['dapp.refused.sign']);
+    fireEvent(button(t.host, en['dapp.refused.next']), 'click');
+    await settle();
+    await settle();
+    expect(t.host.textContent).toContain(en['dapp.connect.sees']);
+    expect(t.close).not.toHaveBeenCalled();
+  });
+
+  it('keeps its button waiting until the next view is known, even when that read fails', async () => {
+    let release: ((r: Result<unknown>) => void) | undefined;
+    let reads = 0;
+    const t = rig({
+      ...base,
+      'dapp.current': () => {
+        reads++;
+        if (reads === 1) return ok({ ...SIGN, count: 1 });
+        return new Promise<Result<unknown>>((resolve) => {
+          release = resolve;
+        }) as unknown as Result<unknown>;
+      },
+      'dapp.answer': () => ok({ refused: NO_NODE }),
+    });
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await settle();
+    expect(title(t.host)).toBe(en['dapp.refused.sign']);
+    expect(button(t.host, en['dapp.refused.close'])?.disabled).toBe(true);
+    await act(() => {
+      release?.(fail('internal', 'The wallet service did not answer.'));
+    });
+    await settle();
+    expect(title(t.host)).toBe(en['dapp.refused.sign']);
+    expect(button(t.host, en['dapp.refused.close'])?.disabled).toBe(false);
+    expect(t.close).not.toHaveBeenCalled();
+  });
+});
+
+describe('the request window while an answer is out', () => {
+  const EMPTY: QueueView = { head: null, count: 0, origins: [] };
+  const NONE: CurrentRequest = { status: 'none' };
+
+  /**
+   * The window over `views` in turn (the last one kept), with `dapp.answer` left open until
+   * `settle` is called with its reply. Polls, timers and lock events are fired by hand.
+   */
+  const heldRig = (views: CurrentRequest[]) => {
+    const polls: (() => void)[] = [];
+    const timers: (() => void)[] = [];
+    const locks: LockListener[] = [];
+    let reply: ((r: Result<unknown>) => void) | undefined;
+    const t = rig(
+      {
+        ...base,
+        'dapp.current': () =>
+          ok((views.length > 1 ? views.shift() : views[0]) ?? { status: 'none' }),
+        'dapp.answer': () =>
+          new Promise<Result<unknown>>((resolve) => {
+            reply = resolve;
+          }) as unknown as Result<unknown>,
+        'dapp.queue': () => ok(EMPTY),
+      },
+      (_ms, fn) => {
+        timers.push(fn);
+        return () => undefined;
+      },
+      (_ms, fn) => {
+        polls.push(fn);
+        return () => undefined;
+      },
+      (fn) => {
+        locks.push(fn);
+        return () => undefined;
+      },
+    );
+    /** Everything that would ask the worker again by itself. */
+    const nudge = () =>
+      act(() => {
+        for (const fn of [...polls, ...timers]) fn();
+        for (const listener of locks) listener(WEAK_LOCK);
+      });
+    const reads = () => t.call.mock.calls.filter(([m]) => m === 'dapp.current').length;
+    const answer = (r: Result<unknown>) =>
+      act(() => {
+        reply?.(r);
+      });
+    return { ...t, nudge, reads, answer };
+  };
+
+  // Each case: the request, the button pressed, and a text only its own screen shows.
+  const cases: [string, CurrentRequest, string, string][] = [
+    ['an Approve', { ...SIGN, count: 1, expiresAt: 5_000 }, 'Approve', 'to Alex'],
+    ['a Reject', { ...SIGN, count: 1, expiresAt: 5_000 }, 'Reject', 'to Alex'],
+    ['a Connect', { ...CONNECT, count: 1, expiresAt: 5_000 }, 'Connect', en['dapp.connect.sees']],
+    ['a Cancel', { ...CONNECT, count: 1, expiresAt: 5_000 }, 'Cancel', en['dapp.connect.sees']],
+  ];
+  for (const [name, view, press, marker] of cases) {
+    it(`neither closes nor changes the view while ${name} is out`, async () => {
+      const t = heldRig([view, { status: 'none' }]);
+      await settle();
+      await settle();
+      await settle();
+      expect(t.host.textContent).toContain(marker);
+      fireEvent(button(t.host, press), 'click');
+      await settle();
+      const reads = t.reads();
+      // The worker already took the request out: the poll finds the queue empty.
+      await t.nudge();
+      await settle();
+      expect(t.close).not.toHaveBeenCalled();
+      expect(t.reads()).toBe(reads);
+      expect(t.host.textContent).toContain(marker);
+      await t.answer(ok({}));
+      await settle();
+      await settle();
+      expect(t.close).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it('shows the refusal once the held Approve comes back refused', async () => {
+    const t = heldRig([{ ...SIGN, count: 1, expiresAt: 5_000 }, { status: 'none' }]);
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await t.nudge();
+    await settle();
+    expect(t.close).not.toHaveBeenCalled();
+    await t.answer(ok({ refused: { code: 'not-connected', message: 'x' } }));
+    await settle();
+    await settle();
+    expect(t.host.querySelector('h1')?.textContent).toBe(en['dapp.refused.sign']);
+    expect(t.host.querySelector('[role=alert]')?.textContent).toBe(en['dapp.refused.notConnected']);
+    expect(t.close).not.toHaveBeenCalled();
+  });
+
+  it('asks again after a held Approve that failed, keeping the request and its error', async () => {
+    const t = heldRig([{ ...SIGN, count: 1, expiresAt: 5_000 }]);
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    const reads = t.reads();
+    await t.nudge();
+    await settle();
+    expect(t.reads()).toBe(reads);
+    await t.answer(fail('internal', 'The wallet could not sign.'));
+    await settle();
+    await settle();
+    expect(t.reads()).toBe(reads + 1);
+    expect(t.host.textContent).toContain(en['dapp.sign.failed']);
+    expect(t.host.querySelector('.bp-sign-big')).not.toBeNull();
+    expect(t.close).not.toHaveBeenCalled();
+  });
+
+  /** A reply the test gives when it wants to. */
+  const gate = () => {
+    let open: (r: Result<unknown>) => void = () => undefined;
+    const promise = new Promise<Result<unknown>>((resolve) => {
+      open = resolve;
+    });
+    return {
+      promise,
+      open: (r: Result<unknown>) =>
+        act(() => {
+          open(r);
+        }),
+    };
+  };
+  type Step = Result<unknown> | { promise: Promise<Result<unknown>> };
+  const replyOf = (step: Step) =>
+    ('promise' in step ? step.promise : step) as unknown as Result<unknown>;
+
+  /**
+   * The window with each `dapp.current` and `dapp.answer` in turn from a script (the last step
+   * repeats); the poll finds the queue empty. Polls, timers and lock events are fired by hand.
+   */
+  const scriptRig = (reads: Step[], answers: Step[]) => {
+    const fired = { polls: [] as (() => void)[], timers: [] as (() => void)[] };
+    const locks: LockListener[] = [];
+    const next = (steps: Step[]) => () =>
+      replyOf((steps.length > 1 ? steps.shift() : steps[0]) ?? ok(null));
+    const t = rig(
+      {
+        ...base,
+        'dapp.current': next(reads),
+        'dapp.answer': next(answers),
+        'dapp.queue': () => ok(EMPTY),
+      },
+      (_ms, fn) => {
+        fired.timers.push(fn);
+        return () => undefined;
+      },
+      (_ms, fn) => {
+        fired.polls.push(fn);
+        return () => undefined;
+      },
+      (fn) => {
+        locks.push(fn);
+        return () => undefined;
+      },
+    );
+    const fire = (fns: (() => void)[]) =>
+      act(() => {
+        for (const fn of fns.splice(0)) fn();
+      });
+    return {
+      ...t,
+      poll: () => fire(fired.polls.slice()),
+      timers: () => fire(fired.timers),
+      lock: () =>
+        fire(
+          locks.map((listener) => () => {
+            listener(WEAK_LOCK);
+          }),
+        ),
+      reads: () => t.call.mock.calls.filter(([m]) => m === 'dapp.current').length,
+    };
+  };
+  const R2: CurrentRequest = { ...CONNECT, id: 'r2', ticket: 'k-r2', count: 1 };
+  const approve = async (host: HTMLElement) => {
+    fireEvent(button(host, 'Approve'), 'click');
+    await settle();
+    await settle();
+  };
+
+  it('does not show what a poll read before the answer, once the answer moved on', async () => {
+    const stale = gate();
+    const t = scriptRig([ok({ ...SIGN, count: 2 }), stale, ok(R2)], [ok({})]);
+    await settle();
+    await settle();
+    await t.poll();
+    await settle();
+    await approve(t.host);
+    await t.timers();
+    await settle();
+    expect(t.host.textContent).toContain(en['dapp.connect.sees']);
+    // The read the poll started before Approve comes back with the request it found then.
+    await stale.open(ok({ ...SIGN, count: 2 }));
+    await settle();
+    await settle();
+    expect(t.host.textContent).toContain(en['dapp.connect.sees']);
+    expect(t.host.textContent).not.toContain('to Alex');
+  });
+
+  it('never closes the window mid-answer with the read it makes after a failed one', async () => {
+    const first = gate();
+    const second = gate();
+    const after = gate();
+    const t = scriptRig([ok({ ...SIGN, count: 1 }), after, ok(NONE)], [first, second]);
+    await settle();
+    await settle();
+    await approve(t.host);
+    await t.poll();
+    await settle();
+    await first.open(fail('internal', 'The wallet could not sign.'));
+    await settle();
+    await settle();
+    expect(t.reads()).toBe(2);
+    // Approve again while that read is still out; it then finds the queue empty.
+    await approve(t.host);
+    await after.open(ok(NONE));
+    await settle();
+    await settle();
+    expect(t.close).not.toHaveBeenCalled();
+    expect(t.host.textContent).toContain('to Alex');
+  });
+
+  it('keeps a lock change that comes while the next view loads', async () => {
+    const loading = gate();
+    const unlock: CurrentRequest = { status: 'unlock', origin: SIGN.origin };
+    const t = scriptRig([ok({ ...SIGN, count: 2 }), loading, ok(unlock)], [ok({})]);
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await t.lock();
+    await loading.open(ok(R2));
+    await settle();
+    await settle();
+    await t.timers();
+    await settle();
+    expect(t.reads()).toBe(3);
+    expect(t.host.textContent).toContain(en['dapp.unlock.title'].replace('{site}', SIGN.origin));
+  });
+
+  it('neither closes nor changes the view when it renders again mid-answer', async () => {
+    const answer = gate();
+    const t = scriptRig([ok({ ...SIGN, count: 1 }), ok(NONE)], [answer]);
+    await settle();
+    await settle();
+    await approve(t.host);
+    const reads = t.reads();
+    await t.rerender();
+    await settle();
+    await settle();
+    expect(t.close).not.toHaveBeenCalled();
+    expect(t.reads()).toBe(reads);
+    expect(t.host.textContent).toContain('to Alex');
+    await answer.open(ok({ refused: { code: 'invalid-request', message: 'x' } }));
+    await settle();
+    await settle();
+    expect(t.host.querySelector('h1')?.textContent).toBe(en['dapp.refused.sign']);
+    expect(t.close).not.toHaveBeenCalled();
+  });
+
+  it('never closes the window mid-answer with the read that moving on from a refusal makes', async () => {
+    const moving = gate();
+    const out = gate();
+    const refused = { refused: { code: 'invalid-request', message: 'x' } };
+    const t = scriptRig([ok({ ...SIGN, count: 2 }), ok(R2), moving, ok(NONE)], [ok(refused), out]);
+    await settle();
+    await settle();
+    await approve(t.host);
+    await t.timers();
+    fireEvent(button(t.host, en['dapp.refused.next']), 'click');
+    await settle();
+    // The next request is already on screen: the user connects it while that read is out.
+    expect(t.host.textContent).toContain(en['dapp.connect.sees']);
+    fireEvent(button(t.host, 'Connect'), 'click');
+    await settle();
+    await moving.open(ok(NONE));
+    await settle();
+    await settle();
+    expect(t.close).not.toHaveBeenCalled();
+    expect(t.host.textContent).toContain(en['dapp.connect.sees']);
+  });
+
+  it('reads again when a lock change read straddles an answer that changed nothing', async () => {
+    const locking = gate();
+    const unlock: CurrentRequest = { status: 'unlock', origin: SIGN.origin };
+    const t = scriptRig(
+      [ok({ ...SIGN, count: 1 }), locking, ok(unlock)],
+      [fail('internal', 'The wallet could not sign.')],
+    );
+    await settle();
+    await settle();
+    await t.lock();
+    await approve(t.host);
+    expect(t.host.textContent).toContain(en['dapp.sign.failed']);
+    // The lock read began before Approve and comes back with what it found then.
+    await locking.open(ok({ ...SIGN, count: 1 }));
+    await settle();
+    await settle();
+    expect(t.reads()).toBe(3);
+    expect(t.host.textContent).toContain(en['dapp.unlock.title'].replace('{site}', SIGN.origin));
   });
 });

@@ -13,6 +13,8 @@ import {
   RestChainClient,
   SimulationError,
   TxTimeoutError,
+  UnexpectedResponseError,
+  UnsupportedAccountError,
   signDocBytes,
   txRawBytes,
   type HttpTransport,
@@ -84,11 +86,13 @@ function varint(n: bigint): number[] {
 const withTimeout = (body: Uint8Array, height: bigint): Uint8Array =>
   Uint8Array.from([...body, 0x18, ...varint(height)]);
 
+type NodeAccount = { accountNumber: bigint; sequence: bigint } | null | Error;
+
 interface Options {
   state?: 'unlocked' | 'weakLocked' | 'locked';
   balances?: Record<string, bigint>;
-  /** null: the address is not on chain yet. */
-  account?: { accountNumber: bigint; sequence: bigint } | null;
+  /** null: the address is not on chain yet; an error: the lookup fails with it. */
+  account?: NodeAccount;
   /** What a simulation with a fee in BZE (or none) uses. */
   gasUsed?: bigint;
   /** What a simulation with a fee in another token uses. */
@@ -158,6 +162,8 @@ function setup(opts: Options = {}) {
   const simulatedFees: string[][] = [];
   /** The timeout height of each simulated body. */
   const simulatedTimeouts: string[] = [];
+  /** The memo of each simulated body. */
+  const simulatedMemos: string[] = [];
   const control = {
     // x 1.2 gives the golden transactions' 200,000 (BZE fee) and 300,000 (fee in VDL).
     gasUsed: opts.gasUsed ?? 166_666n,
@@ -166,13 +172,14 @@ function setup(opts: Options = {}) {
     broadcastError: null as Error | null,
     /** The hash the node answers a broadcast with; null answers the real hash of the bytes. */
     broadcastHash: null as string | null,
-    /** null: the address is not on chain yet. */
+    /** What restarting the lock timers throws, if anything. */
+    rearmError: null as Error | null,
+    /** What a write to session storage throws, if anything. */
+    sessionError: null as Error | null,
+    /** null: the address is not on chain yet; an error: the lookup fails with it. */
     account:
       opts.account === undefined
-        ? ({ accountNumber: 7n, sequence: 3n } as {
-            accountNumber: bigint;
-            sequence: bigint;
-          } | null)
+        ? ({ accountNumber: 7n, sequence: 3n } as NodeAccount)
         : opts.account,
     height: HEIGHT as bigint | Error,
     now: 1_000_000,
@@ -196,6 +203,7 @@ function setup(opts: Options = {}) {
     account: () => {
       calls.account++;
       const account = control.account;
+      if (account instanceof Error) return Promise.reject(account);
       return Promise.resolve(account && { ...account, pubKey: control.accountPubKey });
     },
     latestHeight: () => {
@@ -223,6 +231,7 @@ function setup(opts: Options = {}) {
       simulatedTimeouts.push(
         (decodeTxBody(raw.bodyBytes) as unknown as { timeoutHeight: string }).timeoutHeight,
       );
+      simulatedMemos.push((decodeTxBody(raw.bodyBytes) as unknown as { memo: string }).memo);
       if (control.simulateError) return Promise.reject(control.simulateError);
       // Like the chain: the fee coin is deducted before the send runs, so both must be held.
       const messages = (
@@ -295,7 +304,10 @@ function setup(opts: Options = {}) {
     clock: { now: () => control.now, sleep: () => Promise.resolve() },
     session: {
       get: (k: string) => Promise.resolve(session.get(k)),
-      set: (k: string, v: unknown) => Promise.resolve(void session.set(k, v)),
+      set: (k: string, v: unknown) =>
+        control.sessionError
+          ? Promise.reject(control.sessionError)
+          : Promise.resolve(void session.set(k, v)),
       setMany: (items: Record<string, unknown>) => {
         for (const [k, v] of Object.entries(items)) session.set(k, v);
         return Promise.resolve();
@@ -323,7 +335,7 @@ function setup(opts: Options = {}) {
     },
     rearm: () => {
       calls.rearm++;
-      return Promise.resolve();
+      return control.rearmError ? Promise.reject(control.rearmError) : Promise.resolve();
     },
   } as unknown as WalletService;
 
@@ -343,6 +355,7 @@ function setup(opts: Options = {}) {
     control,
     simulatedFees,
     simulatedTimeouts,
+    simulatedMemos,
     nodeRequests: listing?.requests ?? [],
   };
 }
@@ -370,6 +383,7 @@ const submitFrom = (q: SendQuote) => ({
   feeDenom: q.fee.denom,
   feeAmount: q.fee.amount,
   gasLimit: q.gasLimit,
+  ...(q.memo === undefined ? {} : { memo: q.memo }),
   ...(q.override === undefined ? {} : { override: q.override }),
 });
 
@@ -653,6 +667,62 @@ describe('send.prepare', () => {
     });
   });
 
+  it('says plainly that a vesting account cannot send yet', async () => {
+    const s = setup({
+      account: new UnsupportedAccountError('/cosmos.vesting.v1beta1.DelayedVestingAccount'),
+    });
+    const res = await s.call('send.prepare', prepareReq());
+    expect(res).toEqual({
+      ok: false,
+      error: {
+        code: 'vesting-account',
+        message: "This is a vesting account. BeePocket can't send from it yet.",
+      },
+    });
+    expect(res.ok ? null : errorText(res.error, 'BZE')).toBe(
+      "This is a vesting account. BeePocket can't send from it yet.",
+    );
+  });
+
+  it('says another kind of account cannot send yet, not that the network failed', async () => {
+    const s = setup({
+      account: new UnsupportedAccountError('/cosmos.auth.v1beta1.ModuleAccount'),
+    });
+    const res = await s.call('send.prepare', prepareReq());
+    expect(res).toMatchObject({ ok: false, error: { code: 'unsupported-account' } });
+    expect(res.ok ? null : errorText(res.error, 'BZE')).toBe(
+      "BeePocket can't send from this kind of account yet.",
+    );
+  });
+
+  it('keeps the network message when the account lookup fails or answers garbage', async () => {
+    for (const error of [
+      new TransportError('offline'),
+      new HttpStatusError(502, 'https://node'),
+      new UnexpectedResponseError('account.sequence', 'expected an unsigned integer string'),
+    ]) {
+      const res = await setup({ account: error }).call('send.prepare', prepareReq());
+      expect(res).toMatchObject({ ok: false, error: { code: 'network-error' } });
+      expect(res.ok ? null : errorText(res.error, 'BZE')).toBe(
+        'The network did not answer. Try again in a moment.',
+      );
+    }
+  });
+
+  it('signs nothing for a vesting account that was reviewed as a plain one', async () => {
+    const s = setup();
+    const quote = await quoteOf(s);
+    s.control.account = new UnsupportedAccountError(
+      '/cosmos.vesting.v1beta1.ContinuousVestingAccount',
+    );
+    expect(await s.call('send.submit', submitFrom(quote))).toMatchObject({
+      ok: false,
+      error: { code: 'vesting-account' },
+    });
+    expect(s.calls.sign).toBe(0);
+    expect(s.calls.broadcast).toBe(0);
+  });
+
   it('does not guess the decimals of a token it cannot read', async () => {
     const s = setup({ fallbackToken: true, balances: { ubze: 9_000_000n, [OTHER]: 5n } });
     expect(await s.call('send.prepare', prepareReq({ denom: OTHER }))).toMatchObject({
@@ -808,6 +878,43 @@ describe('send.submit', () => {
       });
       expect(s.calls.broadcast).toBe(1);
     }
+  });
+
+  it('reports an unknown outcome with the hash when the broadcast throws unexpectedly', async () => {
+    for (const error of [new Error('bug'), new TypeError('x is undefined')]) {
+      const s = setup();
+      const quote = await quoteOf(s);
+      s.control.broadcastError = error;
+      const res = await s.call('send.submit', submitFrom(quote));
+      expect(res).toEqual({
+        ok: true,
+        value: { txHash: txHash(s.sent[0] ?? new Uint8Array()), unconfirmed: true },
+      });
+      expect(s.calls.broadcast).toBe(1);
+    }
+  });
+
+  it('still reports the send when something throws after the broadcast', async () => {
+    const s = setup();
+    const quote = await quoteOf(s);
+    s.control.rearmError = new Error('lock timers gone');
+    expect(await s.call('send.submit', submitFrom(quote))).toEqual({
+      ok: true,
+      value: { txHash: txHash(s.sent[0] ?? new Uint8Array()) },
+    });
+    expect(s.calls.broadcast).toBe(1);
+    expect(s.calls.rearm).toBe(1);
+  });
+
+  it('fails an unexpected error before the broadcast, and sends nothing', async () => {
+    const s = setup();
+    const quote = await quoteOf(s);
+    s.control.sessionError = new Error('storage full');
+    expect(await s.call('send.submit', submitFrom(quote))).toMatchObject({
+      ok: false,
+      error: { code: 'internal' },
+    });
+    expect(s.calls.broadcast).toBe(0);
   });
 
   it('signs the canonical fee even when the request spells numbers with leading zeros', async () => {
@@ -1375,5 +1482,160 @@ describe('the reviewed network and sender', () => {
       });
     }
     expect(s.calls.sign).toBe(0);
+  });
+});
+
+describe('memo', () => {
+  /** The one transaction that was broadcast. */
+  const onlySent = (s: ReturnType<typeof setup>) => {
+    const [tx] = s.sent;
+    if (!tx || s.sent.length !== 1) throw new Error('not exactly one send');
+    return decodeTxRaw(tx);
+  };
+  const sentMemo = (s: ReturnType<typeof setup>): string =>
+    (decodeTxBody(onlySent(s).bodyBytes) as unknown as { memo: string }).memo;
+  /** `ok`, or the code of the refusal. */
+  const outcome = (res: { ok: true } | { ok: false; error: { code: string } }): string =>
+    res.ok ? 'ok' : res.error.code;
+  const prepareWith = async (s: ReturnType<typeof setup>, memo: unknown) =>
+    outcome(await s.call('send.prepare', prepareReq({ memo })));
+  const submitWith = async (s: ReturnType<typeof setup>, quote: SendQuote, memo: unknown) =>
+    outcome(await s.call('send.submit', { ...submitFrom(quote), memo }));
+  /** A valid 12-word phrase, and the 24-word one the wallet tests use. */
+  const PHRASE_12 = `${'abandon '.repeat(11)}about`;
+  const PHRASE_24 = `${'abandon '.repeat(23)}art`;
+
+  it('simulates, quotes and signs exactly the reviewed memo, trimmed', async () => {
+    const s = setup();
+    const quote = await quoteOf(s, { memo: '  Deposit 1049 · café  ' });
+    expect(quote.memo).toBe('Deposit 1049 · café');
+    expect(await s.call('send.submit', submitFrom(quote))).toMatchObject({ ok: true });
+    expect(sentMemo(s)).toBe('Deposit 1049 · café');
+    // What was signed is that very body.
+    const { bodyBytes, authInfoBytes } = onlySent(s);
+    expect(s.signed).toEqual([
+      signDocBytes({ bodyBytes, authInfoBytes, chainId: NETWORK.chainId, accountNumber: 7n }),
+    ]);
+    // Every simulation, at review and right before signing, carried it too.
+    expect(s.simulatedMemos.length).toBeGreaterThan(1);
+    expect(new Set(s.simulatedMemos)).toEqual(new Set(['Deposit 1049 · café']));
+  });
+
+  it('signs the same bytes as before when the memo is empty or only spaces', async () => {
+    const before = setup();
+    await before.call('send.submit', submitFrom(await quoteOf(before)));
+    expect(before.sent).toHaveLength(1);
+    for (const memo of ['', '   ']) {
+      const s = setup();
+      const quote = await quoteOf(s, { memo });
+      expect(quote).not.toHaveProperty('memo');
+      expect(await s.call('send.submit', submitFrom(quote))).toMatchObject({ ok: true });
+      expect(s.signed).toEqual(before.signed);
+      expect(s.sent).toEqual(before.sent);
+    }
+  });
+
+  it.each([
+    // 2-byte, 3-byte and 4-byte characters: the limit counts bytes, not characters.
+    ['é', 2],
+    ['€', 3],
+    ['🐝', 4],
+  ])('allows 256 bytes of UTF-8 and refuses 257, with %s', async (char, size) => {
+    const fill = char.repeat(Math.floor(256 / size));
+    const full = fill + 'a'.repeat(256 - Buffer.byteLength(fill));
+    expect(Buffer.byteLength(full)).toBe(256);
+    const s = setup();
+    const quote = await quoteOf(s, { memo: full });
+    expect(await s.call('send.submit', submitFrom(quote))).toMatchObject({ ok: true });
+    expect(sentMemo(s)).toBe(full);
+
+    const over = `${full}a`;
+    // Far fewer than 256 characters, and still too long.
+    expect(Array.from(over).length).toBeLessThan(256);
+    const other = setup();
+    expect(await prepareWith(other, over)).toBe('memo-too-long');
+    expect(await submitWith(other, quote, over)).toBe('memo-too-long');
+    expect(other.calls.simulate).toBe(0);
+    expect(other.calls.sign).toBe(0);
+  });
+
+  it('simulates every pass of a max send with the memo, and signs it', async () => {
+    // The fee is paid in the sent token, so max is simulated again with the settled amount.
+    const s = setup({ balances: { ubze: 5_000_000n } });
+    const quote = await quoteOf(s, { amount: '', max: true, memo: 'Deposit 1049' });
+    expect(s.simulatedMemos.length).toBeGreaterThanOrEqual(2);
+    expect(quote.memo).toBe('Deposit 1049');
+    expect(await s.call('send.submit', submitFrom(quote))).toMatchObject({ ok: true });
+    expect(new Set(s.simulatedMemos)).toEqual(new Set(['Deposit 1049']));
+    expect(sentMemo(s)).toBe('Deposit 1049');
+  });
+
+  it('allows 256 plain characters and refuses 257', async () => {
+    const s = setup();
+    expect(await prepareWith(s, 'x'.repeat(256))).toBe('ok');
+    expect(await prepareWith(s, 'x'.repeat(257))).toBe('memo-too-long');
+  });
+
+  it.each([
+    ['a line break', '\n'],
+    ['a carriage return', '\r'],
+    ['a tab', '\t'],
+    ['a NUL', '\u0000'],
+    ['a line separator', '\u2028'],
+    ['a zero-width space', '\u200B'],
+    ['a zero-width joiner', '\u200D'],
+    ['a right-to-left override', '\u202E'],
+    ['a byte order mark', '\uFEFF'],
+    ['a no-break space', '\u00A0'],
+    ['an ideographic space', '\u3000'],
+    ['a Hangul filler', '\u3164'],
+    ['a combining grapheme joiner', '\u034F'],
+    ['an emoji variation selector', '\uFE0F'],
+    ['a supplementary variation selector', '\u{E0100}'],
+    ['a Mongolian variation selector', '\u180B'],
+    ['a Khmer inherent vowel', '\u17B4'],
+    ['a blank Braille pattern', '\u2800'],
+    ['a private-use character', '\uE000'],
+    ['a lone surrogate', '\uD800'],
+  ])('refuses a memo with %s inside, at review and at submit', async (_, char) => {
+    const memo = `12${char}34`;
+    const s = setup();
+    expect(await prepareWith(s, memo)).toBe('memo-characters');
+    expect(await submitWith(s, await quoteOf(s), memo)).toBe('memo-characters');
+    expect(s.calls.sign).toBe(0);
+    expect(s.calls.broadcast).toBe(0);
+  });
+
+  it('refuses a recovery phrase as memo, however it is spelled, and signs nothing', async () => {
+    const spelled = `  ${PHRASE_12.toUpperCase().replace(/ /g, '   ')}`;
+    for (const memo of [PHRASE_12, PHRASE_24, spelled]) {
+      const s = setup();
+      const res = await s.call('send.prepare', prepareReq({ memo }));
+      expect(outcome(res)).toBe('memo-phrase');
+      // The refusal never repeats the phrase.
+      expect(JSON.stringify(res)).not.toContain('abandon');
+      expect(s.calls.simulate).toBe(0);
+    }
+    // Words that are not a valid phrase are an ordinary memo.
+    const s = setup();
+    const quote = await quoteOf(s, { memo: `${'abandon '.repeat(11)}abandon` });
+    expect(await s.call('send.submit', submitFrom(quote))).toMatchObject({ ok: true });
+  });
+
+  it('refuses a bad memo at submit even when the review let it through', async () => {
+    const s = setup();
+    const quote = await quoteOf(s, { memo: '1049' });
+    expect(await submitWith(s, quote, PHRASE_12)).toBe('memo-phrase');
+    expect(await submitWith(s, quote, 'x'.repeat(257))).toBe('memo-too-long');
+    expect(await submitWith(s, quote, '10\n49')).toBe('memo-characters');
+    // Not as a quote gives it: the quote's memo is always trimmed.
+    expect(await submitWith(s, quote, ' 1049')).toBe('bad_request');
+    expect(await submitWith(s, quote, '1049 ')).toBe('bad_request');
+    for (const memo of [1049, null, ['1049']]) {
+      expect(await submitWith(s, quote, memo)).toBe('bad_request');
+      expect(await prepareWith(s, memo)).toBe('bad_request');
+    }
+    expect(s.calls.sign).toBe(0);
+    expect(s.calls.broadcast).toBe(0);
   });
 });

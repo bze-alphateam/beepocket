@@ -58,6 +58,20 @@ describe('dapp.answer', () => {
     expect(t.answer).not.toHaveBeenCalled();
   });
 
+  it('passes the key of the reviewed summary through, and refuses one that is not text', async () => {
+    const t = rig();
+    const reviewKey = 'a'.repeat(64);
+    await t.call({ id: 's1', ticket: 'k1', approve: true, fee, reviewKey });
+    expect(t.answer).toHaveBeenCalledWith('s1', { ticket: 'k1', approve: true, fee, reviewKey });
+    t.answer.mockClear();
+    for (const bad of [64, null, 'a'.repeat(129)]) {
+      expect(
+        await t.call({ id: 's1', ticket: 'k1', approve: true, fee, reviewKey: bad }),
+      ).toMatchObject({ ok: false, error: { code: 'bad_request' } });
+    }
+    expect(t.answer).not.toHaveBeenCalled();
+  });
+
   it('passes the request ticket and the site of a connect through to the service', async () => {
     const t = rig();
     await t.call({

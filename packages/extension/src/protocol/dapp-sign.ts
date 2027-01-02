@@ -19,6 +19,11 @@ export interface SignDetails {
   /** The connected address that signs. */
   signer: { label: string; address: string };
   summary: TxSummary;
+  /**
+   * The fingerprint of `summary`. An approval hands it back: the worker signs only while the
+   * summary still reads the same, costs read again from the node included.
+   */
+  reviewKey: string;
   /** The decoded messages as pretty JSON, for "Message details". */
   rawJson: string;
   /** The decoded JSON of each message, same order as `summary.messages`. */

@@ -17,7 +17,7 @@ import {
 import { useBalances } from '../home/data';
 import { amountText } from '../home/format';
 import { PasswordGate } from '../lock/PasswordGate';
-import { requestBadge, type Answer } from './answers';
+import { endingOf, requestBadge, type Answer } from './answers';
 import { useArmed } from './armed';
 import { useFirstToken } from './theme';
 
@@ -30,12 +30,17 @@ export interface ConnectScreenProps {
    * screen; the screen sends nothing more until then.
    */
   done: (answer?: Answer) => Promise<void>;
+  /**
+   * Runs an answer from sending it until what comes next is on screen (or it failed): the window
+   * keeps this view meanwhile.
+   */
+  hold: (run: () => Promise<void>) => Promise<void>;
   /** Requests waiting in all, this one included; 2 or more shows "1 of N". */
   queue?: number | undefined;
 }
 
 /** Canvas `W-Connect`: the site, one address to pick, what the site gets, Cancel and Connect. */
-export function ConnectScreen({ view, done, queue }: ConnectScreenProps) {
+export function ConnectScreen({ view, done, hold, queue }: ConnectScreenProps) {
   const client = useClient();
   const token = useFirstToken();
   const { balances } = useBalances(token?.denom ?? null, view.network);
@@ -50,7 +55,7 @@ export function ConnectScreen({ view, done, queue }: ConnectScreenProps) {
     setBusy(true);
     setFailed(false);
     try {
-      await send(approve);
+      await hold(() => send(approve));
     } finally {
       setBusy(false);
     }
@@ -67,7 +72,12 @@ export function ConnectScreen({ view, done, queue }: ConnectScreenProps) {
     if (res.ok) {
       const label = view.addresses.find((a) => a.index === index)?.label ?? '';
       // Inert until the worker's next view is on screen.
-      await done({ kind: 'connect', approved: approve, origin: view.origin, label });
+      await done({
+        ...endingOf(approve, res.value),
+        kind: 'connect',
+        origin: view.origin,
+        label,
+      });
     } else if (res.error.code === WalletErrorCodes.needsPassword) {
       setNeedsPassword(true);
     } else if (res.error.code === 'unknown-request') {
