@@ -956,7 +956,8 @@ describe('the sign screen: what a request charges', () => {
     const rows = [...t.host.querySelectorAll<HTMLButtonElement>('ol .bp-sign-row')];
     expect(rows).toHaveLength(3);
     cases.forEach(([, , pays], i) => {
-      expect(rows[i]?.textContent).toContain(pays);
+      // In its own element, apart from the site's text.
+      expect(rows[i]?.querySelector('.bp-sign-pays')?.textContent).toBe(pays);
     });
   });
 

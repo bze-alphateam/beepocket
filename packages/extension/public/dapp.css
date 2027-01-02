@@ -226,6 +226,12 @@
   overflow-wrap: anywhere;
 }
 
+/* The charge line of a message in the list: apart from the site's text, as plain as the amount. */
+.bp-sign-row .bp-sign-row-text > .bp-sign-pays {
+  color: var(--bp-text);
+  font-weight: 600;
+}
+
 .bp-sign-row-unknown .bp-sign-row-icon {
   background: var(--bp-warn-soft);
   color: var(--bp-warn-text);

@@ -3845,7 +3845,7 @@ describe('the charge line of the main view', () => {
       'Currently costs 1.00 BZE, plus a 5.00 BZE deposit',
     );
     expect(await paysOf(exec(send(), sample(MsgStartRaffle.typeUrl)))).toBe(
-      'Message 2: Costs 1,000.00 VDL',
+      'Message 1, Send: 1,000.00 BZE · Message 2, Start raffle: Costs 1,000.00 VDL',
     );
     // A pot the DAO would add if the proposal passes is the DAO's, not the proposer's.
     const daoRaffle = pack(MsgStartRaffle, {
@@ -3965,5 +3965,85 @@ describe('the charge line of the main view', () => {
       exec(pack(factory.MsgCreateDenom, { creator: STRANGER, subdenom: 'u' })),
     ]);
     expect(token.sub).toContain('the account becomes its admin');
+    const fills = pack(MsgFillOrders, {
+      creator: STRANGER,
+      marketId: 'nope/market',
+      orderType: 'sell',
+      orders: [{ price: '1', amount: '1' }],
+    });
+    expect((await run([exec(fills)])).sub).toContain('nope/market · buys');
+    const sells = pack(MsgFillOrders, {
+      creator: STRANGER,
+      marketId: 'nope/market',
+      orderType: 'buy',
+      orders: [{ price: '1', amount: '1' }],
+    });
+    expect((await run([exec(sells)])).sub).toContain('nope/market · sells');
+  });
+
+  it('states every amount an exec of several messages moves, nested too', async () => {
+    const raffle = sample(MsgStartRaffle.typeUrl);
+    const line = 'Message 1, Send: 1,000.00 BZE · Message 2, Start raffle: Costs 1,000.00 VDL';
+    expect(await paysOf(exec(send(), raffle))).toBe(line);
+    expect(await paysOf(exec(exec(send(), raffle)))).toBe(line);
+    const many = await paysOf(exec(...Array.from({ length: 12 }, () => send())));
+    expect(many).toMatch(/^Message 1, Send: 1,000\.00 BZE · /);
+    expect(many).toContain('Message 10, Send: 1,000.00 BZE');
+    expect(many).toMatch(/ · 2 more messages are not listed$/);
+    // A message that moves nothing adds nothing to the line.
+    expect(await paysOf(exec(vote(VoteOption.VOTE_OPTION_YES), send()))).toBe(
+      'Message 2, Send: 1,000.00 BZE',
+    );
+  });
+
+  it('lists the tokens of a multi-send of several tokens', async () => {
+    const two = pack(MsgMultiSend, {
+      inputs: [{ address: ME, coins: [] }],
+      outputs: [
+        { address: ALEX, coins: [bze('1000000')] },
+        { address: STRANGER, coins: [{ denom: USDC, amount: '2000000' }] },
+      ],
+    });
+    expect(await paysOf(two)).toBe('Sends 1.00 BZE, 2.00 USDC');
+    const one = pack(MsgMultiSend, {
+      inputs: [{ address: ME, coins: [] }],
+      outputs: [{ address: ALEX, coins: [bze('1000000'), { denom: USDC, amount: '2000000' }] }],
+    });
+    expect(await paysOf(one)).toBe('Sends 1.00 BZE, 2.00 USDC');
+  });
+
+  it('needs the tick for a buy order on a market it cannot read', async () => {
+    const s = await run([order('buy', '5000000', '0.3', 'nope/market')]);
+    expect(needsTrust(s)).toBe(true);
+    expect(s.messages[0]?.pays).toBe("What this costs couldn't be read");
+    expect(s.dangers[0]?.title).toBe('The wallet cannot read what this costs');
+    // A sell gives up the amount it shows.
+    expect((await run([order('sell', '500', '0.335', 'nope/market')])).level).toBe('normal');
+  });
+
+  it('keeps the words of fees it names or finds to be none', async () => {
+    const costs = { ...context().costs, rewardsParams: down };
+    expect(await paysOf(sample(rewards.MsgCreateDenomRewardSchedule.typeUrl), { costs })).toBe(
+      "Plus the chain's creation fee and the chain's new-prize fee, if BZE is new to this reward",
+    );
+    const freeMaker = {
+      ...context().fees,
+      tradebinParams: () =>
+        Promise.resolve({
+          nativeDenom: 'ubze',
+          minNativeLiquidityForModuleSwap: 1n,
+          createMarketFee: { denom: 'ubze', amount: 25_000_000_000n },
+          marketMakerFee: { denom: 'ubze', amount: 0n },
+          marketTakerFee: { denom: 'ubze', amount: 100_000n },
+        }),
+    };
+    const s = await run([order('sell')], { fees: freeMaker });
+    expect(s.rows).toContainEqual([
+      'Trading fee',
+      '0.10 BZE if it fills at once, none if it waits on the book',
+    ]);
+    expect(s.messages[0]?.pays).toBe(
+      'Plus a trading fee of 0.10 BZE if it fills at once, none if it waits on the book',
+    );
   });
 });

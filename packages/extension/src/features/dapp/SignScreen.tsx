@@ -137,10 +137,6 @@ function Hero({ message: m, json }: { message: MsgSummary; json: string | undefi
   );
 }
 
-/** A message's one line, followed by what it charges beyond it. */
-const withCharge = (line: string, pays: string | undefined): string =>
-  pays === undefined ? line : `${line} · ${pays}`;
-
 /** One message of several: its icon and one line; a tap opens its details. */
 function MessageRow(props: { message: MsgSummary; json: string | undefined; onOpen: () => void }) {
   const { message: m } = props;
@@ -149,7 +145,9 @@ function MessageRow(props: { message: MsgSummary; json: string | undefined; onOp
     ? bytes === null
       ? t('dapp.sign.unknownShort')
       : `${t('dapp.sign.unknownShort')} · ${notDecoded(bytes)}`
-    : withCharge(m.level === 'unknown' ? t('dapp.sign.unchecked') : m.line, m.pays);
+    : m.level === 'unknown'
+      ? t('dapp.sign.unchecked')
+      : m.line;
   return (
     <li>
       <button
@@ -165,6 +163,7 @@ function MessageRow(props: { message: MsgSummary; json: string | undefined; onOp
         <span class="bp-sign-row-text">
           <strong>{m.title}</strong>
           <span>{line}</span>
+          {!unreadable(m) && m.pays !== undefined && <span class="bp-sign-pays">{m.pays}</span>}
         </span>
         <Icon name="chevron-right" size={14} strokeWidth={2.2} />
       </button>

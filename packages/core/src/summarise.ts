@@ -244,6 +244,11 @@ interface Parts {
   unreadable?: true;
   /** See `MsgSummary.pays`. */
   pays?: string;
+  /**
+   * What the message gives up, as its hero or sub states it, so that a wrapper listing several
+   * messages can say it too; absent when it gives up nothing or the charge line says it.
+   */
+  spent?: string;
   /** The market a trade message acts on, for the shared-market line of a multi-message tx. */
   marketId?: string;
   marketPair?: string;
@@ -273,7 +278,10 @@ const COST_LINE_UNREAD = "What this costs couldn't be read";
 /** A fee row's value as part of a charge line; null when the fee is none. */
 function feeCharge(fee: string, what: string): string | null {
   if (fee === 'None') return null;
-  return fee.startsWith("The chain's") ? `the chain's ${what}` : `a ${what} of ${fee}`;
+  if (!fee.startsWith("The chain's")) return `a ${what} of ${fee}`;
+  // A fee named in words keeps its condition: `…, if BZE is new to this reward`.
+  const comma = fee.indexOf(', ');
+  return comma === -1 ? `the chain's ${what}` : `the chain's ${what}${fee.slice(comma)}`;
 }
 
 /**
@@ -288,6 +296,11 @@ function charges(
   const more = extras.filter((e): e is string => e !== null);
   if (main === null) return more.length === 0 ? undefined : `Plus ${more.join(' and ')}`;
   return more.length === 0 ? `${verb} ${main}` : `${verb} ${main}, plus ${more.join(' and ')}`;
+}
+
+/** The `spent` field of a message's parts, when it gives something up. */
+function spentOf(spent: string | null | undefined): { spent?: string } {
+  return spent === null || spent === undefined ? {} : { spent };
 }
 
 /** The `pays` field of a message's parts, when it has a charge line. */
@@ -649,6 +662,13 @@ class Lookups {
       this.fee(maker, TRADING_FEE),
       this.fee(taker, TRADING_FEE),
     ]);
+    if (makerText === 'None' && takerText === 'None') return ['Trading fee', 'None'];
+    if (makerText === 'None') {
+      return ['Trading fee', `${takerText} if it fills at once, none if it waits on the book`];
+    }
+    if (takerText === 'None') {
+      return ['Trading fee', `${makerText} if it waits on the book, none if it fills at once`];
+    }
     return [
       'Trading fee',
       `${makerText} if it waits on the book, ${takerText} if it fills at once`,
@@ -740,6 +760,7 @@ async function sendParts(l: Lookups, msg: MsgSend): Promise<Parts> {
       sub: `to ${to}`,
       rows,
       ...paysOf(charges(many, [], 'Sends')),
+      ...spentOf(msg.amount.length === 1 ? hero : null),
     },
     ...msg.amount.map((c) => c.amount),
   );
@@ -794,6 +815,7 @@ async function swapParts(l: Lookups, msg: MsgMultiSwap): Promise<Parts> {
       sub: `for at least ${get}`,
       rows: [['Route', route.path.join(' → ')], ['You pay', pay], ['You get at least', get], fee],
       ...paysOf(charges(null, [feeCharge(fee[1], 'trading fee')])),
+      spent: pay,
     },
     msg.input.amount,
   );
@@ -826,6 +848,17 @@ async function createOrderParts(l: Lookups, msg: MsgCreateOrder): Promise<Parts>
       marketId: msg.marketId,
       ...paysOf(charges(null, [feeCharge(fee[1], 'trading fee')])),
     };
+    // A buy pays amount × price in the market's quote token: without the market, no total.
+    if (msg.orderType === 'buy' && !market && amount !== null && isDecimal(msg.price)) {
+      return {
+        ...parts,
+        level: 'dangerous',
+        danger: costDanger(
+          "A buy order pays its amount × its price in the market's quote token, and the wallet cannot read the market.",
+        ),
+        pays: COST_LINE_UNREAD,
+      };
+    }
     return pricing(parts, [msg.price]);
   }
   const [base, quote] = await Promise.all([l.token(market.base), l.token(market.quote)]);
@@ -849,6 +882,7 @@ async function createOrderParts(l: Lookups, msg: MsgCreateOrder): Promise<Parts>
     marketPair: pair,
     // A buyer pays the total, which the hero does not show; a seller pays the amount it shows.
     ...paysOf(charges(buy ? totalText : null, [feeCharge(fee[1], 'trading fee')])),
+    ...spentOf(buy ? null : amountText),
   };
 }
 
@@ -967,6 +1001,7 @@ async function fillOrdersParts(l: Lookups, msg: MsgFillOrders): Promise<Parts> {
     marketId: market.id,
     marketPair: pair,
     ...paysOf(charges(null, [feeCharge(fee[1], 'trading fee')])),
+    spent: buying ? `up to ${quoteText}` : baseText,
   };
 }
 
@@ -1003,6 +1038,7 @@ async function addLiquidityParts(l: Lookups, msg: MsgAddLiquidity): Promise<Part
       icon: 'liquidity',
       title: 'Add liquidity',
       hero: `${base} + ${quote}`,
+      spent: `${base} + ${quote}`,
       sub: pool ? `to the ${pair} pool` : `to ${pair}`,
       rows: [
         ['Pool', pair],
@@ -1025,6 +1061,7 @@ async function removeLiquidityParts(l: Lookups, msg: MsgRemoveLiquidity): Promis
       icon: 'liquidity',
       title: 'Remove liquidity',
       hero: `${lp(msg.lpTokens)} LP`,
+      spent: `${lp(msg.lpTokens)} LP`,
       sub: pool ? `from the ${pair} pool` : `from ${pair}`,
       rows: [
         ['Pool', pair],
@@ -1060,6 +1097,7 @@ async function burnParts(l: Lookups, msg: MsgFundBurner): Promise<Parts> {
     hero: amount,
     sub: 'sent to the burner',
     rows: [['Amount', amount]],
+    ...spentOf(coins ? amount : null),
   };
 }
 
@@ -1094,6 +1132,7 @@ async function raffleParts(l: Lookups, msg: MsgJoinRaffle): Promise<Parts> {
     ...base,
     level: msg.tickets > 0n && raffle.ticketPrice > 0n ? 'normal' : 'unknown',
     hero: total,
+    spent: total,
     sub: `for ${tickets} in the ${symbol} raffle`,
     rows: [
       ['Raffle', symbol],
@@ -1483,11 +1522,19 @@ function wrappedRows(
   return rows;
 }
 
-/** The charge lines of the shown messages of an exec, each under its number. */
+/**
+ * What the shown messages of an exec give up and charge, each under its number and title, in
+ * full; and how many messages past the list are not in it.
+ */
 function execCharges(inner: Parts[]): string | undefined {
-  const lines = inner
-    .slice(0, MAX_EXEC_ROWS)
-    .flatMap((p, i) => (p.pays === undefined ? [] : [`Message ${String(i + 1)}: ${p.pays}`]));
+  const lines = inner.slice(0, MAX_EXEC_ROWS).flatMap((p, i) => {
+    const said = [p.spent, p.pays].filter((t): t is string => t !== undefined);
+    return said.length === 0 ? [] : [`Message ${String(i + 1)}, ${p.title}: ${said.join('; ')}`];
+  });
+  const more = inner.length - MAX_EXEC_ROWS;
+  if (more > 0) {
+    lines.push(`${String(more)} more ${more === 1 ? 'message is' : 'messages are'} not listed`);
+  }
   return lines.length === 0 ? undefined : lines.join(' · ');
 }
 
@@ -1541,6 +1588,7 @@ async function execParts(l: Lookups, msg: MsgExec, depth: number, me?: string): 
       danger,
       nested,
       ...paysOf(only.pays),
+      ...spentOf(only.spent),
     };
   }
   const rows = wrappedRows(msg.msgs, inner, (i) =>
@@ -1648,6 +1696,7 @@ async function createPoolParts(l: Lookups, msg: MsgCreateLiquidityPool): Promise
       title: 'Create pool',
       hero: pair,
       sub: `${base} + ${quote}, locked for good`,
+      spent: `${base} + ${quote}`,
       rows: [
         ['Pool', pair],
         ['You add', `${base} + ${quote}`],
@@ -1719,6 +1768,7 @@ async function joinStakingParts(l: Lookups, msg: MsgJoinStaking): Promise<Parts>
       ['Minimum stake', minStake],
     ]),
     level: toUint(msg.amount) === null ? 'unknown' : 'normal',
+    spent: amount,
   };
 }
 
@@ -1737,6 +1787,7 @@ async function createStakingRewardParts(l: Lookups, msg: MsgCreateStakingReward)
       level: toUint(msg.minStake) !== null && toUint(msg.lock) !== null ? 'normal' : 'unknown',
       icon: 'rewards',
       title: 'Create staking reward',
+      ...spentOf(totalText),
       hero: totalText ?? `Reward for ${staked.symbol} stakers`,
       sub: `over ${days}, for ${staked.symbol} stakers`,
       rows: [
@@ -1811,6 +1862,7 @@ async function updateStakingRewardParts(l: Lookups, msg: MsgUpdateStakingReward)
       ],
     ),
     level: extra > 0n ? 'normal' : 'unknown',
+    spent: total,
   };
 }
 
@@ -1841,6 +1893,7 @@ async function distributeStakingRewardsParts(
       ['You pay', amount],
     ]),
     level: toUint(msg.amount) === null ? 'unknown' : 'normal',
+    spent: amount,
   };
 }
 
@@ -1861,6 +1914,7 @@ async function createTradingRewardParts(l: Lookups, msg: MsgCreateTradingReward)
       level: toUint(msg.duration) !== null ? 'normal' : 'unknown',
       icon: 'rewards',
       title: 'Create trading reward',
+      ...spentOf(totalText),
       hero: totalText ?? `Reward on ${pair}`,
       sub: `on ${pair} for ${days}`,
       rows: [
@@ -1923,6 +1977,7 @@ async function joinDenomRewardParts(l: Lookups, msg: MsgJoinDenomReward): Promis
         ['Lock after leaving', lockText(reward.lock)],
         ['Minimum stake', minStake],
       ],
+      spent: amount,
     },
     msg.amount,
   );
@@ -1945,6 +2000,7 @@ async function createScheduleParts(l: Lookups, msg: MsgCreateDenomRewardSchedule
       level: 'normal',
       icon: 'rewards',
       title: 'Schedule holder rewards',
+      ...spentOf(totalText),
       hero: totalText ?? `Rewards for ${holders.symbol} holders`,
       sub: `${perDay} a day for ${days}, to ${holders.symbol} holders`,
       rows: [
@@ -2003,6 +2059,7 @@ async function updateScheduleParts(l: Lookups, msg: MsgUpdateDenomRewardSchedule
     hero: total,
     sub: `schedule ${idText(msg.scheduleId)} for ${holders} holders, by ${days}`,
     rows: [...rows, ['Per day', perDay], ['Extra days', days], ['You pay', total]],
+    spent: total,
   };
 }
 
@@ -2025,6 +2082,7 @@ async function distributeDenomRewardsParts(
       hero: amount,
       sub: `to ${holders.symbol} holders`,
       rows: [['Holders of', holders.symbol], ['Amount', amount], newPrize],
+      spent: amount,
       ...paysOf(charges(null, [feeCharge(newPrize[1], 'new-prize fee')])),
     },
     msg.amount,
@@ -2771,6 +2829,7 @@ async function payRespectParts(l: Lookups, msg: MsgPayPublisherRespect): Promise
     icon: 'send',
     title: 'Pay respect',
     hero: amount,
+    ...spentOf(coins?.length === 1 ? amount : null),
     sub: `to ${l.who(msg.address)}`,
     rows: [
       ['Publisher', safeText(msg.address, 80), 'mono'],
@@ -2820,6 +2879,7 @@ async function multiSendParts(l: Lookups, msg: MsgMultiSend): Promise<Parts> {
         rows,
         // Several tokens do not fit the hero: the charge line lists them.
         ...paysOf(coins.length > 1 ? charges(coins.join(', '), [], 'Sends') : undefined),
+        ...spentOf(coins.length === 1 ? hero : null),
       },
       ...amounts,
     );
@@ -2853,6 +2913,7 @@ async function multiSendParts(l: Lookups, msg: MsgMultiSend): Promise<Parts> {
       sub: `to ${plural(BigInt(count), 'address', 'addresses')}`,
       rows,
       ...paysOf(sends),
+      ...spentOf(totals.size === 1 ? hero : null),
       ...(cut
         ? {
             danger: {
@@ -2893,7 +2954,7 @@ async function stakingParts(
     sub,
     rows: [...rows, ['Amount', amount ?? 'Unreadable amount']],
   };
-  return pays ? paying(parts, coinAmount(coin)) : parts;
+  return pays ? paying({ ...parts, ...spentOf(amount) }, coinAmount(coin)) : parts;
 }
 
 function setWithdrawAddressParts(l: Lookups, msg: MsgSetWithdrawAddress): Parts {
@@ -2969,6 +3030,7 @@ async function vestingParts(
     icon: 'send',
     title,
     hero: amount,
+    spent: amount,
     sub: `to ${who}`,
     rows: [['To', safeText(to, 80), 'mono'], ['Amount', amount], ...rows],
     danger: {
@@ -3018,6 +3080,7 @@ async function givingParts(
       hero: amount ?? 'Unreadable amount',
       sub,
       rows: [...rows, ['Amount', amount ?? 'Unreadable amount']],
+      ...spentOf(amount),
     },
     ...coins.map((c) => c.amount),
   );
@@ -3167,7 +3230,7 @@ function readDestination(memo: string): Destination {
 
 async function transferParts(l: Lookups, msg: MsgTransfer): Promise<Parts> {
   const amount = await coinText(l, msg.token);
-  return paying(transferTo(l, msg, amount), coinAmount(msg.token));
+  return paying({ ...transferTo(l, msg, amount), ...spentOf(amount) }, coinAmount(msg.token));
 }
 
 function transferTo(l: Lookups, msg: MsgTransfer, amount: string | null): Parts {
