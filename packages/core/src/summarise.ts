@@ -282,6 +282,22 @@ function paying(p: Parts, ...amounts: string[]): Parts {
     : { ...p, level: 'dangerous', danger: AMOUNT_UNREAD };
 }
 
+/**
+ * The red box of a trade whose price is written with a leading `+`: the chain reads it, the
+ * wallet does not, so it cannot work out what the trade pays.
+ */
+const PRICE_UNREAD = costDanger(
+  'A price in this request is written with a sign the wallet does not read, so it cannot work out what this pays.',
+);
+
+/** A price the chain reads and the wallet does not: a plain decimal after a leading `+`. */
+const signedPrice = (raw: string): boolean => raw.startsWith('+') && isDecimal(raw.slice(1));
+
+/** `p` as it is, or needing the tick with `PRICE_UNREAD` when one of `prices` is signed. */
+function pricing(p: Parts, prices: string[]): Parts {
+  return prices.some(signedPrice) ? { ...p, level: 'dangerous', danger: PRICE_UNREAD } : p;
+}
+
 const RISK_ORDER: Record<RiskLevel, number> = { normal: 0, unknown: 1, dangerous: 2 };
 
 /** Untrusted text for display: no unsafe characters, bounded. */
@@ -748,7 +764,7 @@ async function createOrderParts(l: Lookups, msg: MsgCreateOrder): Promise<Parts>
   const amount = toUint(msg.amount);
   if (!market || amount === null || !isDecimal(msg.price)) {
     // Nothing to convert with: show what the message says, in the chain's units.
-    return {
+    const parts: Parts = {
       level: known && amount !== null && isDecimal(msg.price) ? 'normal' : 'unknown',
       icon: 'order',
       title,
@@ -762,6 +778,7 @@ async function createOrderParts(l: Lookups, msg: MsgCreateOrder): Promise<Parts>
       ],
       marketId: msg.marketId,
     };
+    return pricing(parts, [msg.price]);
   }
   const [base, quote] = await Promise.all([l.token(market.base), l.token(market.quote)]);
   const pair = `${base.symbol}/${quote.symbol}`;
@@ -848,7 +865,7 @@ async function fillOrdersParts(l: Lookups, msg: MsgFillOrders): Promise<Parts> {
     const marketRow: SummaryRow = market
       ? ['Market', pair]
       : ['Market', safeText(msg.marketId), 'mono'];
-    return {
+    const parts: Parts = {
       level: 'unknown',
       icon: 'order',
       title: 'Fill orders',
@@ -865,6 +882,10 @@ async function fillOrdersParts(l: Lookups, msg: MsgFillOrders): Promise<Parts> {
       marketId: msg.marketId,
       ...(market ? { marketPair: pair } : {}),
     };
+    return pricing(
+      parts,
+      msg.orders.map((item) => item.price),
+    );
   }
   const [base, quote] = await Promise.all([l.token(market.base), l.token(market.quote)]);
   const pair = `${base.symbol}/${quote.symbol}`;
@@ -1542,27 +1563,31 @@ async function createPoolParts(l: Lookups, msg: MsgCreateLiquidityPool): Promise
     l.money(msg.quote, msg.initialQuote, true),
     l.creationFee('market'),
   ]);
-  return {
-    // The chain sends every LP token of the first deposit to the burner's black hole.
-    level: 'dangerous',
-    icon: 'liquidity',
-    title: 'Create pool',
-    hero: pair,
-    sub: `${base} + ${quote}, locked for good`,
-    rows: [
-      ['Pool', pair],
-      ['You add', `${base} + ${quote}`],
-      ['You get back', 'Nothing: this deposit can never be withdrawn'],
-      ['Swap fee', percentText(msg.fee)],
-      ['Swap fee goes', feeSplitText(msg.feeDest)],
-      ['Kind', msg.stable ? 'Stable' : 'Standard'],
-      fee,
-    ],
-    danger: {
-      title: 'You can never withdraw this deposit',
-      text: `The chain locks the first liquidity of a new pool for good: you get no LP tokens for ${base} + ${quote}. Continue only if you mean to give them to the pool.`,
+  return paying(
+    {
+      // The chain sends every LP token of the first deposit to the burner's black hole.
+      level: 'dangerous',
+      icon: 'liquidity',
+      title: 'Create pool',
+      hero: pair,
+      sub: `${base} + ${quote}, locked for good`,
+      rows: [
+        ['Pool', pair],
+        ['You add', `${base} + ${quote}`],
+        ['You get back', 'Nothing: this deposit can never be withdrawn'],
+        ['Swap fee', percentText(msg.fee)],
+        ['Swap fee goes', feeSplitText(msg.feeDest)],
+        ['Kind', msg.stable ? 'Stable' : 'Standard'],
+        fee,
+      ],
+      danger: {
+        title: 'You can never withdraw this deposit',
+        text: `The chain locks the first liquidity of a new pool for good: you get no LP tokens for ${base} + ${quote}. Continue only if you mean to give them to the pool.`,
+      },
     },
-  };
+    msg.initialBase,
+    msg.initialQuote,
+  );
 }
 
 // ---- rewards: staking rewards ----
@@ -2242,8 +2267,8 @@ async function proposalChargeRows(
   const cost = own ? null : dao.proposalCost;
   const deposit = dao.proposalDeposit;
   const [costText, depositText] = await Promise.all([
-    cost ? l.money(cost.denom, cost.amount, true) : null,
-    deposit ? l.money(deposit.denom, deposit.amount, true) : null,
+    cost ? l.money(cost.denom, cost.amount, true) : Promise.resolve(null),
+    deposit ? l.money(deposit.denom, deposit.amount, true) : Promise.resolve(null),
   ]);
   const kept = KEPT_DEPOSIT_GOES[dao.keptDepositDestination];
   const back = {

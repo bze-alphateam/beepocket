@@ -3685,6 +3685,41 @@ describe('what the chain charges that the message does not say', () => {
     expect(down.level).toBe('normal');
   });
 
+  it('needs the tick for a trade whose price the chain reads with a sign', async () => {
+    const buy = order('buy', '5000000', '+0.3');
+    const fills = pack(MsgFillOrders, {
+      creator: ME,
+      marketId: BZE_USDC.id,
+      orderType: 'sell',
+      orders: [{ price: '+0.3', amount: '100000000' }],
+    });
+    for (const msg of [buy, fills]) {
+      const s = await run([msg]);
+      expect(needsTrust(s), msg.typeUrl).toBe(true);
+      expect(s.dangers[0]?.title, msg.typeUrl).toBe('The wallet cannot read what this costs');
+    }
+    // A price the chain refuses too stays unknown.
+    expect((await run([order('buy', '5', '1e5')])).level).toBe('unknown');
+  });
+
+  it('names the amount of a new pool the chain may read as another number', async () => {
+    const pool = pack(MsgCreateLiquidityPool, {
+      creator: ME,
+      base: VDL,
+      quote: 'ubze',
+      fee: '0.003',
+      feeDest: '{"treasury":"0.3","burner":"0.3","providers":"0.4"}',
+      stable: false,
+      initialBase: '0x10',
+      initialQuote: '1000000',
+    });
+    const s = await run([pool]);
+    expect(s.dangers.map((d) => d.title)).toEqual([
+      'You can never withdraw this deposit',
+      'The wallet cannot read what this costs',
+    ]);
+  });
+
   it('says what another account pays, not "you", inside an exec or a DAO proposal', async () => {
     const swapBy = (creator: string) =>
       pack(MsgMultiSwap, {
