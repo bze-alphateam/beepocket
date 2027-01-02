@@ -63,6 +63,10 @@ export function errorText(error: { code: string; message: string }, symbol: stri
         return 'send.error.token';
       case SendErrorCodes.network:
         return 'send.error.network';
+      case SendErrorCodes.vestingAccount:
+        return 'send.error.vesting';
+      case SendErrorCodes.unsupportedAccount:
+        return 'send.error.unsupportedAccount';
       case SendErrorCodes.keyMismatch:
         return 'send.error.keyMismatch';
       case SendErrorCodes.pendingSend:

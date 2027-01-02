@@ -3,6 +3,7 @@ import {
   SimulationError,
   TransportError,
   UnexpectedResponseError,
+  UnsupportedAccountError,
   type ChainClient,
   type FeeEstimator,
   type Network,
@@ -49,7 +50,8 @@ export interface TxDeps extends KeyDeps {
 
 /**
  * Runs a node call. A node that fails or refuses becomes the refusal the page sees (`ok:
- * false`), so a flaky network never reaches the page as "the wallet is not ready".
+ * false`), so a flaky network never reaches the page as "the wallet is not ready". An account
+ * the wallet can't sign for yet (a vesting account) is said as such, not as a network problem.
  */
 export async function guarded<T>(
   run: () => Promise<T>,
@@ -61,6 +63,17 @@ export async function guarded<T>(
     const message = rejected(e);
     if (message !== null) {
       return { ok: false, outcome: refuse(DappErrorCodes.invalidRequest, message) };
+    }
+    if (e instanceof UnsupportedAccountError) {
+      return {
+        ok: false,
+        outcome: refuse(
+          DappErrorCodes.invalidRequest,
+          e.vesting
+            ? "This is a vesting account. BeePocket can't sign for it yet."
+            : "BeePocket can't sign for this kind of account yet.",
+        ),
+      };
     }
     if (
       e instanceof TransportError ||
