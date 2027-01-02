@@ -62,6 +62,7 @@ const SIGN: Extract<RequestView, { status: 'sign' }> = {
     dangers: [],
     memo: '',
   },
+  reviewKey: 'key-s1',
   rawJson: '[{"typeUrl":"/cosmos.bank.v1beta1.MsgSend"}]',
   messageJson: ['{"typeUrl":"/cosmos.bank.v1beta1.MsgSend"}'],
   locked: false,

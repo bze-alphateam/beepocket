@@ -45,7 +45,7 @@ export function registerDappPopupHandlers(registry: HandlerRegistry, dapp: DappS
         return fail(ErrorCodes.badRequest, 'dapp.answer got a malformed request.');
       }
       const fields = payload as Record<string, unknown>;
-      const { id, ticket, approve, origin, index, fee, trusted } = fields;
+      const { id, ticket, approve, origin, index, fee, trusted, reviewKey } = fields;
       if (typeof id !== 'string' || typeof ticket !== 'string' || typeof approve !== 'boolean') {
         return fail(ErrorCodes.badRequest, 'dapp.answer got a malformed request.');
       }
@@ -56,6 +56,9 @@ export function registerDappPopupHandlers(registry: HandlerRegistry, dapp: DappS
         return fail(ErrorCodes.badRequest, 'dapp.answer got a malformed request.');
       }
       if (trusted !== undefined && typeof trusted !== 'boolean') {
+        return fail(ErrorCodes.badRequest, 'dapp.answer got a malformed request.');
+      }
+      if (reviewKey !== undefined && (typeof reviewKey !== 'string' || reviewKey.length > 128)) {
         return fail(ErrorCodes.badRequest, 'dapp.answer got a malformed request.');
       }
       const reviewed = fee === undefined ? null : reviewedFee(fee);
@@ -70,6 +73,7 @@ export function registerDappPopupHandlers(registry: HandlerRegistry, dapp: DappS
         ...(index === undefined ? {} : { index }),
         ...(reviewed === null ? {} : { fee: reviewed }),
         ...(trusted === undefined ? {} : { trusted }),
+        ...(reviewKey === undefined ? {} : { reviewKey }),
       });
     },
     handle: (request) =>
@@ -80,6 +84,7 @@ export function registerDappPopupHandlers(registry: HandlerRegistry, dapp: DappS
         ...(request.index === undefined ? {} : { index: request.index }),
         ...(request.fee === undefined ? {} : { fee: request.fee }),
         ...(request.trusted === undefined ? {} : { trusted: request.trusted }),
+        ...(request.reviewKey === undefined ? {} : { reviewKey: request.reviewKey }),
       }),
   });
 }

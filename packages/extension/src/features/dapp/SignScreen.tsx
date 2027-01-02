@@ -338,6 +338,7 @@ export function SignScreen({ view, done, queue }: SignScreenProps) {
           }
         : {}),
       ...(approve && mustTrust ? { trusted: true } : {}),
+      ...(approve ? { reviewKey: view.reviewKey } : {}),
     });
     // Whatever comes next, the screen stays inert until the worker's next view is on screen.
     if (res.ok) {
@@ -352,6 +353,9 @@ export function SignScreen({ view, done, queue }: SignScreenProps) {
       await done();
     } else if (res.error.code === SendErrorCodes.reviewChanged) {
       setError(t('dapp.sign.changed'));
+      await done();
+    } else if (res.error.code === SendErrorCodes.summaryChanged) {
+      setError(t('dapp.sign.summaryChanged'));
       await done();
     } else if (res.error.code === WalletErrorCodes.needsPassword) {
       await done();

@@ -5,6 +5,7 @@ import {
   rawJson,
   simulatedGasFor,
   summarise,
+  summaryKey,
   verifySignRequest,
   withBalancesOf,
   type AnyMsg,
@@ -417,6 +418,7 @@ export async function prepareSign(
       markets: env.chain,
       orders: env.chain,
       fees: env.chain,
+      costs: env.chain,
       ownAddresses: profile.addresses.map((a) => a.address),
       addressBook: (address) => contactName(profile.addressBook, address),
     },
@@ -450,6 +452,7 @@ export function detailsOf(p: Prepared): SignDetails {
   return {
     signer: { label: p.entry.label, address: p.entry.address },
     summary: p.summary,
+    reviewKey: summaryKey(p.summary),
     rawJson: p.rawJson,
     messageJson: p.messageJson,
     locked: p.locked,

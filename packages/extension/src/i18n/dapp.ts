@@ -55,6 +55,8 @@ export const dapp = {
   'dapp.sign.together.many': 'All happen, or none',
   'dapp.sign.messages': '{count} messages',
   'dapp.sign.changed': 'The network fee changed. Check the new numbers before you approve.',
+  'dapp.sign.summaryChanged':
+    'What this request costs changed since you read it. Check it again before you approve.',
   'dapp.sign.failed': 'The transaction could not be signed. Please try again.',
   'dapp.queue.pill': '{n} of {count}',
   'dapp.queue.label': 'Request {n} of {count}',

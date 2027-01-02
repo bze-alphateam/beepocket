@@ -324,6 +324,7 @@ const SIGN: Extract<RequestView, { status: 'sign' }> = {
     dangers: [],
     memo: 'thanks',
   },
+  reviewKey: 'key-s1',
   rawJson: '[{"typeUrl":"/cosmos.bank.v1beta1.MsgSend"}]',
   messageJson: ['{"typeUrl":"/cosmos.bank.v1beta1.MsgSend"}'],
   locked: false,
@@ -398,9 +399,34 @@ describe('the sign screen', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: { denom: 'ubze', amount: '2000', gasLimit: '200000' },
     });
     expect(t.close).toHaveBeenCalled();
+  });
+
+  it('goes back to the review when what the request costs changed on Approve', async () => {
+    const changed = {
+      ...SIGN,
+      reviewKey: 'key-s2',
+      summary: {
+        ...SIGN.summary,
+        hero: '2 BZE',
+        messages: SIGN.summary.messages.map((m) => ({ ...m, hero: '2 BZE' })),
+      },
+    };
+    const views: RequestView[] = [SIGN, changed];
+    const t = rig({
+      ...base,
+      'dapp.current': () => ok(views.shift() ?? changed),
+      'dapp.answer': () => fail('summary-changed', 'What this request costs changed.'),
+    });
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await settle();
+    expect(t.host.querySelector('h1')?.textContent).not.toBe(en['dapp.done.approved']);
+    expect(t.host.querySelector('.bp-sign-big')?.textContent).toBe('2 BZE');
   });
 
   it('approves with the fee token picked on the fee sheet', async () => {
@@ -421,6 +447,7 @@ describe('the sign screen', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       // The picked token's own gas limit, not the default fee's.
       fee: { denom: 'uother', amount: '500', gasLimit: '300000' },
     });
@@ -469,6 +496,7 @@ describe('the sign screen', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: {
         denom: 'ubze',
         amount: '9000',
@@ -523,6 +551,7 @@ describe('the sign screen', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       // The site's limit at 0.02 ubze per gas.
       fee: {
         denom: 'ubze',
@@ -645,6 +674,7 @@ describe('the sign screen', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: { denom: 'ubze', amount: '2500', gasLimit: '195000' },
     });
   });
@@ -709,6 +739,7 @@ describe('the sign screen', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: { denom: 'uother', amount: '500', gasLimit: '300000' },
     });
   });
@@ -804,6 +835,14 @@ async function signView(
       tradebinParams: () => Promise.reject(new Error('not read')),
       tokenFactoryParams: () => Promise.reject(new Error('not read')),
     },
+    costs: {
+      stakingReward: () => Promise.reject(new Error('not read')),
+      rewardSchedule: () => Promise.reject(new Error('not read')),
+      raffle: () => Promise.reject(new Error('not read')),
+      publisher: () => Promise.reject(new Error('not read')),
+      rewardsParams: () => Promise.reject(new Error('not read')),
+      cointrunkParams: () => Promise.reject(new Error('not read')),
+    },
     ownAddresses: [ME],
     addressBook: () => null,
   });
@@ -870,6 +909,7 @@ describe('the sign screen: risk levels', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: { denom: 'ubze', amount: '2000', gasLimit: '200000' },
       trusted: true,
     });
@@ -932,6 +972,7 @@ describe('the sign screen: risk levels', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: { denom: 'ubze', amount: '2000', gasLimit: '200000' },
       trusted: true,
     });
@@ -1057,6 +1098,7 @@ describe('the sign screen: risk levels', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: { denom: 'ubze', amount: '2000', gasLimit: '200000' },
       trusted: true,
     });

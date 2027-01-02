@@ -79,6 +79,14 @@ export function vestingMsg(from: string, to: string, amount: string, endTime = 1
   };
 }
 
+/** A burner `MsgJoinRaffle`: `creator` buys `tickets` tickets in the raffle of `denom`. */
+export function joinRaffleMsg(creator: string, denom: string, tickets: number): AnyMsg {
+  return {
+    typeUrl: '/bze.burner.MsgJoinRaffle',
+    value: cat(textField(1, creator), textField(2, denom), varint(3 << 3), varint(tickets)),
+  };
+}
+
 /** An authz `MsgExec` run by `grantee`, wrapping `msgs`. */
 export function execMsg(grantee: string, ...msgs: AnyMsg[]): AnyMsg {
   return {

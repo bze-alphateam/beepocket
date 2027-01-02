@@ -24,6 +24,8 @@ export const SendErrorCodes = {
    * review again.
    */
   reviewChanged: 'review-changed',
+  /** What a dapp request does or costs reads differently now than on the screen approved. */
+  summaryChanged: 'summary-changed',
   /** The node rejected the broadcast; the message is the node's own, verbatim. */
   rejected: 'tx-rejected',
   /** The node could not be reached or answered something unusable. */
