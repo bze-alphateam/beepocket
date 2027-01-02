@@ -11,6 +11,27 @@ export class UnexpectedResponseError extends Error {
   }
 }
 
+/** The prefix of the chain's vesting accounts: continuous, delayed, periodic, permanent locked. */
+const VESTING_PREFIX = '/cosmos.vesting.';
+
+/**
+ * An account that exists on chain but has a type the wallet can't send or sign from yet:
+ * anything but `BaseAccount`, such as a vesting account.
+ */
+export class UnsupportedAccountError extends Error {
+  override readonly name = 'UnsupportedAccountError';
+  /** True for one of the chain's vesting accounts. */
+  readonly vesting: boolean;
+
+  /**
+   * @param accountType the account's `@type`, e.g. `/cosmos.vesting.v1beta1.DelayedVestingAccount`.
+   */
+  constructor(readonly accountType: string) {
+    super(`unsupported account type ${accountType}`);
+    this.vesting = accountType.startsWith(VESTING_PREFIX);
+  }
+}
+
 /** A status code the call does not define (anything but 200, and 404 where that means "none"). */
 export class HttpStatusError extends Error {
   override readonly name = 'HttpStatusError';
