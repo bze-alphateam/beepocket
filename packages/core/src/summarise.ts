@@ -1767,11 +1767,7 @@ async function distributeDenomRewardsParts(
     title: 'Pay holder rewards',
     hero: amount,
     sub: `to ${holders.symbol} holders`,
-    rows: [
-      ['Holders of', holders.symbol],
-      ['Amount', amount],
-      newPrizeRow(prize.symbol, prizeFee),
-    ],
+    rows: [['Holders of', holders.symbol], ['Amount', amount], newPrizeRow(prize.symbol, prizeFee)],
   };
 }
 
