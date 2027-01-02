@@ -36,6 +36,12 @@ export const SendErrorCodes = {
   keyMismatch: 'key-mismatch',
   /** The address signed a send moments ago that may still land: nothing new is signed yet. */
   pendingSend: 'send-pending',
+  /** The memo has a line break, a control or an invisible character: one line of plain text. */
+  memoCharacters: 'memo-characters',
+  /** The memo is over the chain's limit of 256 bytes of UTF-8. */
+  memoTooLong: 'memo-too-long',
+  /** The memo is a recovery phrase: memos are public for ever, so it is never signed. */
+  memoPhrase: 'memo-phrase',
 } as const;
 
 export interface SendDraft {
@@ -101,6 +107,8 @@ export interface SendQuote {
   amount: string;
   /** Base units the address holds of the token. */
   balance: string;
+  /** The memo, trimmed; absent when there is none. */
+  memo?: string;
   /** The gas limit of `fee`. */
   gasLimit: string;
   fee: FeeChoice;
@@ -120,6 +128,8 @@ export interface SendPrepareRequest extends SendDraft {
   amount: string;
   /** Send the whole balance (less the fee when the fee is paid in the same token). */
   max?: boolean;
+  /** The memo as typed; surrounding whitespace is dropped, and empty is none. */
+  memo?: string;
   /** A fee token picked on the fee sheet; the default rule applies when absent. */
   feeDenom?: string;
   /** Advanced settings for the fee in `feeDenom`, which must be set with it. */
@@ -136,6 +146,8 @@ export interface SendSubmitRequest extends SendDraft {
   feeDenom: string;
   feeAmount: string;
   gasLimit: string;
+  /** The quote's `memo`: checked again and signed as it is. */
+  memo?: string;
   /** The quote's `override`: the worker prices it again and signs it only if it still matches. */
   override?: FeeOverride;
 }

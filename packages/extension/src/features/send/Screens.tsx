@@ -60,6 +60,11 @@ export function ReviewScreen(props: {
             <span class="bp-mono">{quote.to}</span>
           </span>
         </DetailRow>
+        {quote.memo !== undefined && (
+          <DetailRow label={t('send.review.memo')}>
+            <span class="bp-send-memo">{quote.memo}</span>
+          </DetailRow>
+        )}
         <DetailRow label={t('send.review.fee')}>{feeText(quote.fee)}</DetailRow>
         {props.advanced?.customGas === true && (
           <DetailRow label={t('send.gas.row')}>
