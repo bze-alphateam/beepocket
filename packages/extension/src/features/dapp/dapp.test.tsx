@@ -7,8 +7,10 @@ import { ClientProvider } from '../../popup/client-context';
 import { Router } from '../../popup/router';
 import {
   fail,
+  lockStateEvent,
   ok,
   type CurrentRequest,
+  type LockStateEvent,
   type Method,
   type QueueView,
   type RequestView,
@@ -17,7 +19,7 @@ import {
 import type { Client } from '../../protocol/client';
 import { cleanup, fireEvent, render } from '../../ui/test-render';
 import { HomeEnvProvider, type HomeEnv, type Scheduler } from '../home/env';
-import { LockEnvProvider } from '../lock/env';
+import { LockEnvProvider, type LockEnv } from '../lock/env';
 import { grantMsg, nothingMsg } from '../../dapp/test-support';
 import { RequestScreen } from './RequestScreen';
 
@@ -47,12 +49,15 @@ const BZE = {
 };
 
 type Handler = (req: unknown) => Result<unknown>;
+type LockListener = (event: LockStateEvent) => void;
+/** What the worker pushes when the wallet falls into the weak lock. */
+const WEAK_LOCK = lockStateEvent('weakLocked', null);
 
 function rig(
   handlers: Partial<Record<Method, Handler>>,
   after: Scheduler['after'] = () => () => undefined,
   every: Scheduler['every'] = () => () => undefined,
-  subscribe: (fn: () => void) => () => void = () => () => undefined,
+  subscribe: LockEnv['events']['subscribe'] = () => () => undefined,
 ) {
   const call = vi.fn((method: Method, req: unknown) => {
     const handler = handlers[method];
@@ -1543,7 +1548,7 @@ describe('the request window while an answer is out', () => {
   const heldRig = (views: CurrentRequest[]) => {
     const polls: (() => void)[] = [];
     const timers: (() => void)[] = [];
-    const locks: (() => void)[] = [];
+    const locks: LockListener[] = [];
     let reply: ((r: Result<unknown>) => void) | undefined;
     const t = rig(
       {
@@ -1572,7 +1577,8 @@ describe('the request window while an answer is out', () => {
     /** Everything that would ask the worker again by itself. */
     const nudge = () =>
       act(() => {
-        for (const fn of [...polls, ...timers, ...locks]) fn();
+        for (const fn of [...polls, ...timers]) fn();
+        for (const listener of locks) listener(WEAK_LOCK);
       });
     const reads = () => t.call.mock.calls.filter(([m]) => m === 'dapp.current').length;
     const answer = (r: Result<unknown>) =>
@@ -1672,7 +1678,7 @@ describe('the request window while an answer is out', () => {
    */
   const scriptRig = (reads: Step[], answers: Step[]) => {
     const fired = { polls: [] as (() => void)[], timers: [] as (() => void)[] };
-    const locks: (() => void)[] = [];
+    const locks: LockListener[] = [];
     const next = (steps: Step[]) => () =>
       replyOf((steps.length > 1 ? steps.shift() : steps[0]) ?? ok(null));
     const t = rig(
@@ -1703,7 +1709,12 @@ describe('the request window while an answer is out', () => {
       ...t,
       poll: () => fire(fired.polls.slice()),
       timers: () => fire(fired.timers),
-      lock: () => fire(locks.slice()),
+      lock: () =>
+        fire(
+          locks.map((listener) => () => {
+            listener(WEAK_LOCK);
+          }),
+        ),
       reads: () => t.call.mock.calls.filter(([m]) => m === 'dapp.current').length,
     };
   };
