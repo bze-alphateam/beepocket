@@ -90,6 +90,93 @@ export interface TokenFactoryParams {
   createDenomFee?: CoinAmount;
 }
 
+/** A staking reward as the chain keeps it. Amounts are base units. */
+export interface StakingRewardInfo {
+  rewardId: string;
+  /** Paid out each day, in `prizeDenom`. */
+  prizeAmount: bigint;
+  prizeDenom: string;
+  stakingDenom: string;
+  /** Days of payouts in all. */
+  duration: number;
+  /** Days already paid out. */
+  payouts: number;
+  minStake: bigint;
+  /** Days a stake stays locked after it leaves the reward. */
+  lock: number;
+}
+
+/** A holder reward schedule as the chain keeps it. Amounts are base units. */
+export interface RewardScheduleInfo {
+  scheduleId: string;
+  stakingDenom: string;
+  prizeDenom: string;
+  /** Paid out each day, in `prizeDenom`. */
+  dailyAmount: bigint;
+  duration: number;
+  payouts: number;
+}
+
+/** The running raffle of a denom. */
+export interface RaffleInfo {
+  denom: string;
+  /** Base units of `denom` one ticket costs. */
+  ticketPrice: bigint;
+}
+
+/** The fees of the rewards module; each is absent when the node does not report a readable one. */
+export interface RewardsParams {
+  createStakingRewardFee?: CoinAmount;
+  createTradingRewardFee?: CoinAmount;
+  createDenomRewardFee?: CoinAmount;
+  /** Paid the first time a prize token is added to a holder reward. */
+  createDenomRewardPrizeFee?: CoinAmount;
+  addDenomRewardScheduleFee?: CoinAmount;
+}
+
+export interface CointrunkParams {
+  /** Paid for an article by an address that is not an active publisher. */
+  anonArticleCost?: CoinAmount;
+}
+
+export interface PublisherInfo {
+  address: string;
+  active: boolean;
+}
+
+/** Where a DAO sends a proposal's cost, or a deposit it keeps. */
+export type DaoFundsDestination = 'burn' | 'treasury';
+
+/** When a DAO gives a proposal's deposit back. */
+export type DaoDepositRefund = 'always' | 'only-passed' | 'never';
+
+/** What a DAO charges whoever submits a proposal to it. Amounts are base units. */
+export interface DaoInfo {
+  id: bigint;
+  /** The DAO's own account, where a cost kept in its treasury goes. */
+  address: string;
+  /** Paid for good on submission; null when the DAO asks none. */
+  proposalCost: CoinAmount | null;
+  /** Locked while the proposal is open; null when the DAO asks none. */
+  proposalDeposit: CoinAmount | null;
+  costDestination: DaoFundsDestination;
+  depositRefund: DaoDepositRefund;
+  keptDepositDestination: DaoFundsDestination;
+}
+
+export interface DaoParams {
+  /** Paid for a new DAO; absent when the node does not report a readable one. */
+  daoCreationFee?: CoinAmount;
+}
+
+/** The holder reward of a token as the chain keeps it. */
+export interface DenomRewardInfo {
+  stakingDenom: string;
+  /** Days a stake stays locked after it leaves the reward. */
+  lock: number;
+  minStake: bigint;
+}
+
 export interface Pool {
   id: string;
   base: string;
@@ -182,6 +269,21 @@ export interface ChainClient {
   markets(): Promise<Market[]>;
   /** `null` when the order does not exist (any more). */
   marketOrder(marketId: string, orderType: OrderType, orderId: string): Promise<MarketOrder | null>;
+  /** `null` when the reward does not exist (any more). */
+  stakingReward(rewardId: string): Promise<StakingRewardInfo | null>;
+  /** One schedule of a holder reward; `null` when it does not exist (any more). */
+  rewardSchedule(stakingDenom: string, scheduleId: string): Promise<RewardScheduleInfo | null>;
+  /** The running raffle of a denom; `null` when there is none. */
+  raffle(denom: string): Promise<RaffleInfo | null>;
+  rewardsParams(): Promise<RewardsParams>;
+  cointrunkParams(): Promise<CointrunkParams>;
+  /** `null` when the address is not a publisher. */
+  publisher(address: string): Promise<PublisherInfo | null>;
+  /** `null` when the DAO does not exist. */
+  dao(daoId: bigint): Promise<DaoInfo | null>;
+  daoParams(): Promise<DaoParams>;
+  /** The holder reward of a token; `null` when the token has none. */
+  denomReward(stakingDenom: string): Promise<DenomRewardInfo | null>;
   /** The height of the latest block the node has. */
   latestHeight(): Promise<bigint>;
   /** Throws `SimulationError` when the node rejects the transaction. */
@@ -258,12 +360,93 @@ function paramCoin<K extends string>(
   try {
     const coin = v.object(v.field(params, key, 'params'), path);
     const denom = v.string(v.field(coin, 'denom', path), `${path}.denom`);
-    const amount = v.uintString(v.field(coin, 'amount', path), `${path}.amount`);
+    const amount = amountOf(v.field(coin, 'amount', path), `${path}.amount`);
     if (denom === '') return {};
     return { [key]: { denom, amount } } as Partial<Record<K, CoinAmount>>;
   } catch {
     return {};
   }
+}
+
+/** The first readable coin param among `keys`, the names a param may have on the wire. */
+function paramCoinOf(params: Record<string, unknown>, ...keys: string[]): CoinAmount | undefined {
+  for (const key of keys) {
+    const coin = paramCoin(params, key)[key];
+    if (coin) return coin;
+  }
+  return undefined;
+}
+
+/** More digits than any amount the chain can hold (a 256-bit integer has 78). */
+const MAX_AMOUNT_DIGITS = 78;
+/** The shape the chain allows for a denom. */
+const DENOM = /^[a-zA-Z][a-zA-Z0-9/:._-]{2,127}$/;
+
+/** An unsigned amount sent as a decimal string, no longer than the chain can hold. */
+function amountOf(raw: unknown, path: string): bigint {
+  if (typeof raw === 'string' && raw.length > MAX_AMOUNT_DIGITS)
+    throw new UnexpectedResponseError(path, 'expected a shorter amount');
+  return v.uintString(raw, path);
+}
+
+function denomOf(raw: unknown, path: string): string {
+  const denom = v.string(raw, path);
+  if (!DENOM.test(denom)) throw new UnexpectedResponseError(path, 'expected a denom');
+  return denom;
+}
+
+/** A `uint32` field: a JSON number, or a decimal string as some encoders write it. */
+function uint32Of(raw: unknown, path: string): number {
+  const value = v.safeInteger(
+    typeof raw === 'string' && /^\d{1,10}$/.test(raw) ? Number(raw) : raw,
+    path,
+  );
+  if (value < 0 || value > 0xffff_ffff)
+    throw new UnexpectedResponseError(path, 'expected a uint32');
+  return value;
+}
+
+const DAO_DESTINATIONS: Readonly<Record<string, DaoFundsDestination>> = {
+  BURN: 'burn',
+  '0': 'burn',
+  TREASURY: 'treasury',
+  '1': 'treasury',
+};
+
+const DAO_REFUNDS: Readonly<Record<string, DaoDepositRefund>> = {
+  ALWAYS: 'always',
+  '0': 'always',
+  ONLY_PASSED: 'only-passed',
+  '1': 'only-passed',
+  NEVER: 'never',
+  '2': 'never',
+};
+
+/** An enum the gateway writes by name, or by number as some encoders do; anything else throws. */
+function enumOf<T>(values: Readonly<Record<string, T>>, raw: unknown, path: string): T {
+  const key = typeof raw === 'number' && Number.isSafeInteger(raw) ? String(raw) : raw;
+  const value = typeof key === 'string' && Object.hasOwn(values, key) ? values[key] : undefined;
+  if (value === undefined) throw new UnexpectedResponseError(path, 'expected a known value');
+  return value;
+}
+
+/** An optional coin of a DAO config: null when absent or zero, an error when unreadable. */
+function daoCoinOf(config: Record<string, unknown>, key: string, path: string): CoinAmount | null {
+  const raw = config[key];
+  if (raw === undefined || raw === null) return null;
+  const coin = v.object(raw, path);
+  const amount = amountOf(v.field(coin, 'amount', path), `${path}.amount`);
+  if (amount === 0n) return null;
+  return { denom: denomOf(v.field(coin, 'denom', path), `${path}.denom`), amount };
+}
+
+/**
+ * The query parameters of a list page of one item that starts at `key`, the item's key in the
+ * module's store: the item itself when it exists, else the one after it.
+ */
+function pageAt(key: string): string {
+  const encoded = bytesToBase64(new TextEncoder().encode(key));
+  return `pagination.key=${encodeURIComponent(encoded)}&pagination.limit=1`;
 }
 
 export class RestChainClient implements ChainClient {
@@ -525,6 +708,169 @@ export class RestChainClient implements ChainClient {
       amount: v.uintString(v.field(order, 'amount', 'order'), 'order.amount'),
       price: v.decimalString(v.field(order, 'price', 'order'), 'order.price'),
       owner: v.string(v.field(order, 'owner', 'order'), 'order.owner'),
+    };
+  }
+
+  async stakingReward(rewardId: string): Promise<StakingRewardInfo | null> {
+    const body = await this.getJson(
+      `/bze/rewards/staking_reward/${encodeURIComponent(rewardId)}`,
+      true,
+    );
+    if (body === null) return null;
+    const p = 'staking_reward';
+    const reward = v.object(v.field(v.object(body, '$'), p, '$'), p);
+    const id = v.string(v.field(reward, 'reward_id', p), `${p}.reward_id`);
+    if (id !== rewardId) throw new UnexpectedResponseError(`${p}.reward_id`, 'another reward');
+    return {
+      rewardId: id,
+      prizeAmount: amountOf(v.field(reward, 'prize_amount', p), `${p}.prize_amount`),
+      prizeDenom: denomOf(v.field(reward, 'prize_denom', p), `${p}.prize_denom`),
+      stakingDenom: denomOf(v.field(reward, 'staking_denom', p), `${p}.staking_denom`),
+      duration: uint32Of(v.field(reward, 'duration', p), `${p}.duration`),
+      payouts: uint32Of(v.field(reward, 'payouts', p), `${p}.payouts`),
+      minStake: amountOf(v.field(reward, 'min_stake', p), `${p}.min_stake`),
+      lock: uint32Of(v.field(reward, 'lock', p), `${p}.lock`),
+    };
+  }
+
+  async rewardSchedule(
+    stakingDenom: string,
+    scheduleId: string,
+  ): Promise<RewardScheduleInfo | null> {
+    // A denom's schedules are kept by id, each under `id + "\0"`: a page of one that starts
+    // there holds the schedule when it exists.
+    const path =
+      `/bze/rewards/denom_reward_schedules?denom=${encodeURIComponent(stakingDenom)}&` +
+      pageAt(`${scheduleId}\u0000`);
+    const body = v.object(await this.getJson(path), '$');
+    const [raw] = v.array(v.field(body, 'list', '$'), 'list');
+    if (raw === undefined) return null;
+    const p = 'list.0';
+    const schedule = v.object(raw, p);
+    const id = v.string(v.field(schedule, 'schedule_id', p), `${p}.schedule_id`);
+    const denom = v.string(v.field(schedule, 'staking_denom', p), `${p}.staking_denom`);
+    // The next schedule, or one of another denom: the one asked for is not there.
+    if (id !== scheduleId || denom !== stakingDenom) return null;
+    return {
+      scheduleId: id,
+      stakingDenom: denom,
+      prizeDenom: denomOf(v.field(schedule, 'prize_denom', p), `${p}.prize_denom`),
+      dailyAmount: amountOf(v.field(schedule, 'daily_amount', p), `${p}.daily_amount`),
+      duration: uint32Of(v.field(schedule, 'duration', p), `${p}.duration`),
+      payouts: uint32Of(v.field(schedule, 'payouts', p), `${p}.payouts`),
+    };
+  }
+
+  async raffle(denom: string): Promise<RaffleInfo | null> {
+    // Raffles are kept by denom: a page of one that starts at the denom holds its raffle.
+    const body = v.object(await this.getJson(`/bze/burner/raffles?${pageAt(denom)}`), '$');
+    const [raw] = v.array(v.field(body, 'list', '$'), 'list');
+    if (raw === undefined) return null;
+    const raffle = v.object(raw, 'list.0');
+    const found = v.string(v.field(raffle, 'denom', 'list.0'), 'list.0.denom');
+    if (found !== denom) return null;
+    return {
+      denom: found,
+      ticketPrice: amountOf(v.field(raffle, 'ticket_price', 'list.0'), 'list.0.ticket_price'),
+    };
+  }
+
+  async rewardsParams(): Promise<RewardsParams> {
+    const body = await this.getJson('/bze/rewards/params');
+    const params = v.object(v.field(v.object(body, '$'), 'params', '$'), 'params');
+    // The fees only inform a review: one that cannot be read is left out, not an error. Both
+    // spellings are read, as the module declares one name in its proto and another for JSON.
+    const fees: [keyof RewardsParams, string][] = [
+      ['createStakingRewardFee', 'create_staking_reward_fee'],
+      ['createTradingRewardFee', 'create_trading_reward_fee'],
+      ['createDenomRewardFee', 'create_denom_reward_fee'],
+      ['createDenomRewardPrizeFee', 'create_denom_reward_prize_fee'],
+      ['addDenomRewardScheduleFee', 'add_denom_reward_schedule_fee'],
+    ];
+    const result: RewardsParams = {};
+    for (const [name, snake] of fees) {
+      const coin = paramCoinOf(params, name, snake);
+      if (coin) result[name] = coin;
+    }
+    return result;
+  }
+
+  async cointrunkParams(): Promise<CointrunkParams> {
+    const body = await this.getJson('/bze/cointrunk/params');
+    const params = v.object(v.field(v.object(body, '$'), 'params', '$'), 'params');
+    const cost = paramCoinOf(params, 'anon_article_cost', 'anonArticleCost');
+    return cost ? { anonArticleCost: cost } : {};
+  }
+
+  async publisher(address: string): Promise<PublisherInfo | null> {
+    const body = await this.getJson(
+      `/bze/cointrunk/publisher/${encodeURIComponent(address)}`,
+      true,
+    );
+    if (body === null) return null;
+    const publisher = v.object(v.field(v.object(body, '$'), 'publisher', '$'), 'publisher');
+    const found = v.string(v.field(publisher, 'address', 'publisher'), 'publisher.address');
+    if (found !== address)
+      throw new UnexpectedResponseError('publisher.address', 'another address');
+    return {
+      address: found,
+      active: v.boolean(v.field(publisher, 'active', 'publisher'), 'publisher.active'),
+    };
+  }
+
+  async dao(daoId: bigint): Promise<DaoInfo | null> {
+    const body = await this.getJson(`/bze/dao/dao/${daoId.toString()}`, true);
+    if (body === null) return null;
+    const dao = v.object(v.field(v.object(body, '$'), 'dao', '$'), 'dao');
+    const id = amountOf(v.field(dao, 'id', 'dao'), 'dao.id');
+    if (id !== daoId) throw new UnexpectedResponseError('dao.id', 'another DAO');
+    const config = v.object(v.field(dao, 'config', 'dao'), 'dao.config');
+    const at = (name: string) => v.field(config, name, 'dao.config');
+    return {
+      id,
+      address: v.string(v.field(dao, 'address', 'dao'), 'dao.address'),
+      proposalCost: daoCoinOf(config, 'proposal_cost', 'dao.config.proposal_cost'),
+      proposalDeposit: daoCoinOf(config, 'proposal_deposit', 'dao.config.proposal_deposit'),
+      costDestination: enumOf(
+        DAO_DESTINATIONS,
+        at('cost_destination'),
+        'dao.config.cost_destination',
+      ),
+      depositRefund: enumOf(
+        DAO_REFUNDS,
+        at('deposit_refund_policy'),
+        'dao.config.deposit_refund_policy',
+      ),
+      keptDepositDestination: enumOf(
+        DAO_DESTINATIONS,
+        at('kept_deposit_destination'),
+        'dao.config.kept_deposit_destination',
+      ),
+    };
+  }
+
+  async daoParams(): Promise<DaoParams> {
+    const body = await this.getJson('/bze/dao/params');
+    const params = v.object(v.field(v.object(body, '$'), 'params', '$'), 'params');
+    const fee = paramCoinOf(params, 'dao_creation_fee', 'daoCreationFee');
+    return fee ? { daoCreationFee: fee } : {};
+  }
+
+  async denomReward(stakingDenom: string): Promise<DenomRewardInfo | null> {
+    const body = await this.getJson(
+      `/bze/rewards/denom_reward?denom=${encodeURIComponent(stakingDenom)}`,
+      true,
+    );
+    if (body === null) return null;
+    const p = 'denom_reward';
+    const reward = v.object(v.field(v.object(body, '$'), p, '$'), p);
+    const denom = v.string(v.field(reward, 'staking_denom', p), `${p}.staking_denom`);
+    if (denom !== stakingDenom)
+      throw new UnexpectedResponseError(`${p}.staking_denom`, 'another token');
+    return {
+      stakingDenom: denom,
+      lock: uint32Of(v.field(reward, 'lock', p), `${p}.lock`),
+      minStake: amountOf(v.field(reward, 'min_stake', p), `${p}.min_stake`),
     };
   }
 

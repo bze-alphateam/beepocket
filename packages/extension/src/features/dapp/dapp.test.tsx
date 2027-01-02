@@ -1,4 +1,10 @@
-import { encodeMsgSend, rawJson, summarise, type AnyMsg } from '@beepocket/core';
+import {
+  encodeMsgSend,
+  rawJson,
+  summarise,
+  type AnyMsg,
+  type SummaryContext,
+} from '@beepocket/core';
 import { useState } from 'preact/hooks';
 import { act } from 'preact/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -20,7 +26,13 @@ import type { Client } from '../../protocol/client';
 import { cleanup, fireEvent, render } from '../../ui/test-render';
 import { HomeEnvProvider, type HomeEnv, type Scheduler } from '../home/env';
 import { LockEnvProvider, type LockEnv } from '../lock/env';
-import { grantMsg, nothingMsg } from '../../dapp/test-support';
+import {
+  articleMsg,
+  grantMsg,
+  nothingMsg,
+  proposalMsg,
+  startRaffleMsg,
+} from '../../dapp/test-support';
 import { RequestScreen } from './RequestScreen';
 
 afterEach(cleanup);
@@ -352,6 +364,7 @@ const SIGN: Extract<RequestView, { status: 'sign' }> = {
     dangers: [],
     memo: 'thanks',
   },
+  reviewKey: 'key-s1',
   rawJson: '[{"typeUrl":"/cosmos.bank.v1beta1.MsgSend"}]',
   messageJson: ['{"typeUrl":"/cosmos.bank.v1beta1.MsgSend"}'],
   locked: false,
@@ -426,9 +439,35 @@ describe('the sign screen', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: { denom: 'ubze', amount: '2000', gasLimit: '200000' },
     });
     expect(t.close).toHaveBeenCalled();
+  });
+
+  it('goes back to the review when what the request costs changed on Approve', async () => {
+    const changed = {
+      ...SIGN,
+      reviewKey: 'key-s2',
+      summary: {
+        ...SIGN.summary,
+        hero: '2 BZE',
+        messages: SIGN.summary.messages.map((m) => ({ ...m, hero: '2 BZE' })),
+      },
+    };
+    const views: RequestView[] = [SIGN, changed];
+    const t = rig({
+      ...base,
+      'dapp.current': () => ok(views.shift() ?? changed),
+      'dapp.answer': () => fail('summary-changed', 'What this request costs changed.'),
+    });
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await settle();
+    expect(t.host.querySelector('h1')?.textContent).not.toBe(en['dapp.done.approved']);
+    expect(t.host.querySelector('.bp-sign-big')?.textContent).toBe('2 BZE');
+    expect(t.host.textContent).toContain(en['dapp.sign.summaryChanged']);
   });
 
   it('approves with the fee token picked on the fee sheet', async () => {
@@ -449,6 +488,7 @@ describe('the sign screen', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       // The picked token's own gas limit, not the default fee's.
       fee: { denom: 'uother', amount: '500', gasLimit: '300000' },
     });
@@ -497,6 +537,7 @@ describe('the sign screen', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: {
         denom: 'ubze',
         amount: '9000',
@@ -551,6 +592,7 @@ describe('the sign screen', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       // The site's limit at 0.02 ubze per gas.
       fee: {
         denom: 'ubze',
@@ -673,6 +715,7 @@ describe('the sign screen', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: { denom: 'ubze', amount: '2500', gasLimit: '195000' },
     });
   });
@@ -737,6 +780,7 @@ describe('the sign screen', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: { denom: 'uother', amount: '500', gasLimit: '300000' },
     });
   });
@@ -819,7 +863,7 @@ const grant = (): AnyMsg => grantMsg(ME, OTHER, '/cosmos.bank.v1beta1.MsgSend');
 /** A sign view for the messages, summarised by core exactly as the worker does. */
 async function signView(
   messages: AnyMsg[],
-  options: { locked?: boolean } = {},
+  options: { locked?: boolean; costs?: Partial<SummaryContext['costs']> } = {},
 ): Promise<Extract<RequestView, { status: 'sign' }>> {
   const summary = await summarise(messages, {
     tokens: {
@@ -831,6 +875,18 @@ async function signView(
     fees: {
       tradebinParams: () => Promise.reject(new Error('not read')),
       tokenFactoryParams: () => Promise.reject(new Error('not read')),
+    },
+    costs: {
+      stakingReward: () => Promise.reject(new Error('not read')),
+      rewardSchedule: () => Promise.reject(new Error('not read')),
+      raffle: () => Promise.reject(new Error('not read')),
+      publisher: () => Promise.reject(new Error('not read')),
+      rewardsParams: () => Promise.reject(new Error('not read')),
+      cointrunkParams: () => Promise.reject(new Error('not read')),
+      dao: () => Promise.reject(new Error('not read')),
+      daoParams: () => Promise.reject(new Error('not read')),
+      denomReward: () => Promise.reject(new Error('not read')),
+      ...options.costs,
     },
     ownAddresses: [ME],
     addressBook: () => null,
@@ -856,7 +912,85 @@ const tick = (host: HTMLElement) =>
   found(host.querySelector<HTMLButtonElement>('[role=alert] [role=checkbox]'));
 const ticked = (host: HTMLElement) => tick(host).getAttribute('aria-checked') === 'true';
 
+describe('the sign screen: what a request charges', () => {
+  const dao = {
+    id: 3n,
+    address: OTHER,
+    proposalCost: { denom: 'ubze', amount: 1_000_000n },
+    proposalDeposit: { denom: 'ubze', amount: 5_000_000n },
+    costDestination: 'burn' as const,
+    depositRefund: 'always' as const,
+    keptDepositDestination: 'burn' as const,
+  };
+  const costs = {
+    dao: () => Promise.resolve(dao),
+    publisher: () => Promise.resolve(null),
+    cointrunkParams: () =>
+      Promise.resolve({ anonArticleCost: { denom: 'ubze', amount: 25_000_000n } }),
+  };
+  const cases: [string, AnyMsg, string][] = [
+    [
+      'a DAO proposal',
+      proposalMsg(ME, 3, 'Fund the team'),
+      'Currently costs 1.00 BZE, plus a 5.00 BZE deposit',
+    ],
+    ['an article', articleMsg(ME, 'BZE ships', 'https://news.example/a'), 'Costs 25.00 BZE'],
+    ['a new raffle', startRaffleMsg(ME, 'ubze', '1000000000'), 'Costs 1,000.00 BZE'],
+  ];
+
+  it.each(cases)('shows what %s charges on the main view', async (_, msg, pays) => {
+    const t = signRig(await signView([msg], { costs }));
+    await settle();
+    expect(t.host.querySelector('.bp-sign-pays')?.textContent).toBe(pays);
+    // Without opening the details.
+    expect(t.host.querySelector('dt')).toBeNull();
+  });
+
+  it('shows what each message charges in the list of several', async () => {
+    const view = await signView(
+      cases.map(([, msg]) => msg),
+      { costs },
+    );
+    const t = signRig(view);
+    await settle();
+    const rows = [...t.host.querySelectorAll<HTMLButtonElement>('ol .bp-sign-row')];
+    expect(rows).toHaveLength(3);
+    cases.forEach(([, , pays], i) => {
+      // In its own element, apart from the site's text.
+      expect(rows[i]?.querySelector('.bp-sign-pays')?.textContent).toBe(pays);
+    });
+  });
+
+  it('says on the main view when the cost could not be read', async () => {
+    const t = signRig(await signView([proposalMsg(ME, 3, 'Fund the team')]));
+    await settle();
+    expect(t.host.querySelector('.bp-sign-pays')?.textContent).toBe(
+      "What this costs couldn't be read",
+    );
+  });
+});
+
 describe('the sign screen: risk levels', () => {
+  it('drops the tick when the summary on screen changes', async () => {
+    const first = await signView([grant()]);
+    const changed = { ...first, reviewKey: 'key-s2' };
+    const views: RequestView[] = [first, changed];
+    const t = rig({
+      ...base,
+      'dapp.current': () => ok(views.shift() ?? changed),
+      'dapp.answer': () => fail('summary-changed', 'What this request costs changed.'),
+    });
+    await settle();
+    setTick(t.host);
+    await settle();
+    expect(disabled(t.host, 'Approve')).toBe(false);
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await settle();
+    expect(ticked(t.host)).toBe(false);
+    expect(disabled(t.host, 'Approve')).toBe(true);
+  });
+
   it('shows an unknown message by name with one note, and its raw message in Details', async () => {
     const t = signRig(await signView([nothingMsg()]));
     await settle();
@@ -898,6 +1032,7 @@ describe('the sign screen: risk levels', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: { denom: 'ubze', amount: '2000', gasLimit: '200000' },
       trusted: true,
     });
@@ -960,6 +1095,7 @@ describe('the sign screen: risk levels', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: { denom: 'ubze', amount: '2000', gasLimit: '200000' },
       trusted: true,
     });
@@ -1085,6 +1221,7 @@ describe('the sign screen: risk levels', () => {
       id: 's1',
       ticket: 'k-s1',
       approve: true,
+      reviewKey: 'key-s1',
       fee: { denom: 'ubze', amount: '2000', gasLimit: '200000' },
       trusted: true,
     });

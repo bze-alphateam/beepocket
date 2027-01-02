@@ -27,6 +27,8 @@ export interface UserAnswer {
   fee?: ReviewedFee;
   /** The tick a dangerous request needs. */
   trusted?: boolean;
+  /** The `reviewKey` of the sign screen approved, for a request that signs. */
+  reviewKey?: string;
 }
 
 /**

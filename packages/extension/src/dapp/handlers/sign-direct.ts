@@ -4,6 +4,7 @@ import {
   priceGasOverride,
   signDocBytes,
   simulatedGasFor,
+  summaryKey,
   withWalletFee,
 } from '@beepocket/core';
 import { ErrorCodes, fail, ok, WalletErrorCodes } from '../../protocol';
@@ -51,6 +52,14 @@ export function signDirectHandler(deps: TxDeps): DappHandler<SignParams> {
         return fail(WalletErrorCodes.needsPassword, 'Enter your password to approve this.');
       }
       const p = prep.prepared;
+      // The summary is built again from fresh node reads: a cost that reads differently now,
+      // or a review that is not this one, goes back to the screen instead of being signed.
+      if (user.reviewKey !== summaryKey(p.summary)) {
+        return fail(
+          SendErrorCodes.summaryChanged,
+          'What this request costs changed. Review it again.',
+        );
+      }
       // Hiding the button is not enough: a dangerous request, or one with a message the wallet
       // cannot show, needs the tick, checked here too, and the page is told so instead of waiting.
       if (needsTrust(p.summary) && user.trusted !== true) {

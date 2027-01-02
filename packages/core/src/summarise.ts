@@ -1,13 +1,25 @@
 import { GOVERNANCE_ONLY } from './governance';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { base64 } from '@scure/base';
 import { formatAmount, displayPrice } from './amounts';
 import { decodeAny } from './decode';
 import type {
   ChainClient,
   CoinAmount,
+  CointrunkParams,
+  DaoFundsDestination,
+  DaoInfo,
+  DaoParams,
+  DenomRewardInfo,
   Market,
   MarketOrder,
   Pool,
+  PublisherInfo,
+  RaffleInfo,
+  RewardScheduleInfo,
+  RewardsParams,
+  StakingRewardInfo,
   TokenFactoryParams,
   TradebinParams,
 } from './net';
@@ -159,6 +171,11 @@ export interface MsgSummary {
   danger: DangerNotice | null;
   /** A type the wallet cannot read at all: approving it needs the user's explicit tick. */
   unreadable: boolean;
+  /**
+   * What the message charges that `hero` and `sub` do not already say, such as a creation fee or
+   * a DAO's proposal cost, for the main view; absent when there is nothing more to say.
+   */
+  pays?: string;
 }
 
 export interface TxSummary {
@@ -186,6 +203,23 @@ export interface SummaryContext {
   addressBook: (address: string) => string | null;
   /** Chain params for the fees some messages pay on top of the network fee. */
   fees: Pick<ChainClient, 'tradebinParams' | 'tokenFactoryParams'>;
+  /**
+   * What some messages cost is kept on chain, not in the message: a reward's daily prize, a
+   * raffle's ticket price, the article fee of an address that is not a publisher, what a DAO
+   * charges for a proposal.
+   */
+  costs: Pick<
+    ChainClient,
+    | 'stakingReward'
+    | 'rewardSchedule'
+    | 'raffle'
+    | 'publisher'
+    | 'rewardsParams'
+    | 'cointrunkParams'
+    | 'dao'
+    | 'daoParams'
+    | 'denomReward'
+  >;
   /** Every address of the wallet, for messages that point at an address of its own. */
   ownAddresses: readonly string[];
 }
@@ -196,6 +230,9 @@ export interface SummaryOptions {
 }
 
 /** What one message says, before it is merged into a transaction summary. */
+/** One line of an exec's charge line: a message under its number, or a count of the rest. */
+type ExecCharge = { at: number[]; title: string; said: string } | { at: number[]; more: number };
+
 interface Parts {
   level: RiskLevel;
   icon: MsgIcon;
@@ -208,6 +245,17 @@ interface Parts {
   nested?: DangerNotice[];
   /** Set only by `unknownParts`: the wallet cannot say what the message does. */
   unreadable?: true;
+  /** See `MsgSummary.pays`. */
+  pays?: string;
+  /**
+   * What the message gives up or moves, as its hero or sub states it, so that a wrapper listing
+   * several messages can say it too; absent when it moves nothing or the charge line says it.
+   */
+  spent?: string;
+  /** An amount or price it pays is written in a way the wallet does not read. */
+  costUnread?: true;
+  /** Set only by an exec of several messages: the lines of its charge line. */
+  charged?: ExecCharge[];
   /** The market a trade message acts on, for the shared-market line of a multi-message tx. */
   marketId?: string;
   marketPair?: string;
@@ -219,6 +267,97 @@ const MAX_ROUTE_HOPS = 32;
 const MAX_MEMO = 200;
 const CREATION_FEE = "The chain's creation fee";
 const TRADING_FEE = "The chain's trading fee";
+const PRIZE_FEE = "The chain's fee for a new prize token";
+/** The row value of a cost kept on chain that the wallet could not read. */
+const COST_UNREAD = "Couldn't be read";
+
+/** The red box of a message whose cost is kept on chain and could not be read. */
+function costDanger(text: string): DangerNotice {
+  return {
+    title: 'The wallet cannot read what this costs',
+    text: `${text} Continue only if you know that amount.`,
+  };
+}
+
+/** The charge line of a message whose cost the wallet could not read. */
+const COST_LINE_UNREAD = "What this costs couldn't be read";
+
+/** The charge line of a stake whose lock the wallet could not read. */
+const LOCK_LINE_UNREAD = "What this locks couldn't be read";
+
+/** A fee row's value as part of a charge line; null when the fee is none. */
+function feeCharge(fee: string, what: string): string | null {
+  if (fee === 'None') return null;
+  if (!fee.startsWith("The chain's")) return `a ${what} of ${fee}`;
+  // A fee named in words keeps its condition: `…, if BZE is new to this reward`.
+  const comma = fee.indexOf(', ');
+  return comma === -1 ? `the chain's ${what}` : `the chain's ${what}${fee.slice(comma)}`;
+}
+
+/**
+ * The charge line of a message: `main`, what it costs when its hero does not say so, then the
+ * fees on top. Undefined when there is nothing to add.
+ */
+function charges(
+  main: string | null,
+  extras: (string | null)[],
+  verb = 'Costs',
+): string | undefined {
+  const more = extras.filter((e): e is string => e !== null);
+  if (main === null) return more.length === 0 ? undefined : `Plus ${more.join(' and ')}`;
+  return more.length === 0 ? `${verb} ${main}` : `${verb} ${main}, plus ${more.join(' and ')}`;
+}
+
+/** The `spent` field of a message's parts, when it gives something up. */
+function spentOf(spent: string | null | undefined): { spent?: string } {
+  return spent === null || spent === undefined ? {} : { spent };
+}
+
+/** The `pays` field of a message's parts, when it has a charge line. */
+function paysOf(pays: string | undefined): { pays?: string } {
+  return pays === undefined ? {} : { pays };
+}
+
+/**
+ * The red box of an amount paid or given up that is not written as a plain whole number: the
+ * chain may read such an amount as another number than the one shown.
+ */
+const AMOUNT_UNREAD = costDanger(
+  'An amount this pays is not written as a plain whole number, so the chain may read it as another number than the one shown.',
+);
+
+/**
+ * `p` as it is when every amount it pays is a plain whole number. An empty amount is refused by
+ * the chain, so it only makes `p` unknown; any other needs the tick with `AMOUNT_UNREAD`.
+ */
+function paying(p: Parts, ...amounts: string[]): Parts {
+  if (amounts.every((a) => toUint(a) !== null)) return p;
+  if (amounts.every((a) => a === '' || toUint(a) !== null)) {
+    return { ...p, level: riskiest([p.level, 'unknown']) };
+  }
+  return p.danger
+    ? { ...p, level: 'dangerous', costUnread: true, nested: [...(p.nested ?? []), AMOUNT_UNREAD] }
+    : { ...p, level: 'dangerous', costUnread: true, danger: AMOUNT_UNREAD };
+}
+
+/**
+ * The red box of a trade whose price is written with a leading `+`: the chain reads it, the
+ * wallet does not, so it cannot work out what the trade pays.
+ */
+const PRICE_UNREAD = costDanger(
+  'A price in this request is written with a sign the wallet does not read, so it cannot work out what this pays.',
+);
+
+/** A price the chain may read and the wallet does not: any price with a leading `+`. */
+const signedPrice = (raw: string): boolean => raw.startsWith('+');
+
+/** `p` as it is, or needing the tick with `PRICE_UNREAD` when one of `prices` is signed. */
+function pricing(p: Parts, prices: string[]): Parts {
+  return prices.some(signedPrice)
+    ? { ...p, level: 'dangerous', costUnread: true, danger: PRICE_UNREAD }
+    : p;
+}
+
 const RISK_ORDER: Record<RiskLevel, number> = { normal: 0, unknown: 1, dangerous: 2 };
 
 /** Untrusted text for display: no unsafe characters, bounded. */
@@ -276,6 +415,31 @@ interface TokenView {
  */
 const MAX_TOKEN_LOOKUPS = 32;
 
+/**
+ * Most rewards, schedules, raffles, publishers, DAOs and holder rewards one summary reads. Past
+ * it, a message whose cost needs one more is shown as a cost the wallet could not read.
+ */
+const MAX_COST_LOOKUPS = 16;
+
+/** Ids and addresses the wallet asks the node about; anything else is not looked up. */
+const LOOKUP_ID = /^[A-Za-z0-9._-]{1,64}$/;
+const LOOKUP_DENOM = /^[a-zA-Z][a-zA-Z0-9/:._-]{2,127}$/;
+const LOOKUP_ADDRESS = /^[a-z0-9]{1,128}$/;
+
+/** A publisher lookup: `found` is null when the address is not a publisher. */
+interface PublisherRead {
+  found: PublisherInfo | null;
+}
+
+/** What `read` gives, or null when it throws or rejects. */
+async function settle<T>(read: () => Promise<T | null>): Promise<T | null> {
+  try {
+    return await read();
+  } catch {
+    return null;
+  }
+}
+
 /** One summarising run's lookups: each is made at most once and never throws. */
 class Lookups {
   private readonly tokenCache = new Map<string, Promise<TokenView>>();
@@ -285,6 +449,17 @@ class Lookups {
   private poolsCache: Promise<Map<string, Pool>> | undefined;
   private tradebinCache: Promise<TradebinParams | null> | undefined;
   private tokenFactoryCache: Promise<TokenFactoryParams | null> | undefined;
+  private rewardsParamsCache: Promise<RewardsParams | null> | undefined;
+  private cointrunkParamsCache: Promise<CointrunkParams | null> | undefined;
+  private readonly rewardCache = new Map<string, Promise<StakingRewardInfo | null>>();
+  private readonly scheduleCache = new Map<string, Promise<RewardScheduleInfo | null>>();
+  private readonly raffleCache = new Map<string, Promise<RaffleInfo | null>>();
+  private readonly publisherCache = new Map<string, Promise<PublisherRead | null>>();
+  private readonly daoCache = new Map<string, Promise<DaoInfo | null>>();
+  private readonly denomRewardCache = new Map<string, Promise<DenomRewardInfo | null>>();
+  private daoParamsCache: Promise<DaoParams | null> | undefined;
+  /** Rewards, schedules, raffles, publishers, DAOs and holder rewards read so far. */
+  private costLookups = 0;
 
   private offlineLookups: Lookups | undefined;
 
@@ -301,6 +476,17 @@ class Lookups {
         fees: {
           tradebinParams: () => Promise.reject(new Error('offline')),
           tokenFactoryParams: () => Promise.reject(new Error('offline')),
+        },
+        costs: {
+          stakingReward: () => Promise.reject(new Error('offline')),
+          rewardSchedule: () => Promise.reject(new Error('offline')),
+          raffle: () => Promise.reject(new Error('offline')),
+          publisher: () => Promise.reject(new Error('offline')),
+          rewardsParams: () => Promise.reject(new Error('offline')),
+          cointrunkParams: () => Promise.reject(new Error('offline')),
+          dao: () => Promise.reject(new Error('offline')),
+          daoParams: () => Promise.reject(new Error('offline')),
+          denomReward: () => Promise.reject(new Error('offline')),
         },
         ownAddresses: this.ctx.ownAddresses,
       });
@@ -372,10 +558,96 @@ class Lookups {
     return this.tokenFactoryCache;
   }
 
+  /** Rewards module params, or null when they cannot be read. */
+  rewardsParams(): Promise<RewardsParams | null> {
+    this.rewardsParamsCache ??= Promise.resolve()
+      .then(() => this.ctx.costs.rewardsParams())
+      .catch(() => null);
+    return this.rewardsParamsCache;
+  }
+
+  /** Cointrunk params, or null when they cannot be read. */
+  cointrunkParams(): Promise<CointrunkParams | null> {
+    this.cointrunkParamsCache ??= Promise.resolve()
+      .then(() => this.ctx.costs.cointrunkParams())
+      .catch(() => null);
+    return this.cointrunkParamsCache;
+  }
+
+  /**
+   * One cost read: made at most once per key and at most `MAX_COST_LOOKUPS` times a run; null
+   * when it fails, finds nothing or would be one too many.
+   */
+  private costRead<T>(
+    cache: Map<string, Promise<T | null>>,
+    key: string,
+    read: () => Promise<T | null>,
+  ): Promise<T | null> {
+    const cached = cache.get(key);
+    if (cached) return cached;
+    if (this.costLookups >= MAX_COST_LOOKUPS) return Promise.resolve(null);
+    this.costLookups++;
+    const result = settle(read);
+    cache.set(key, result);
+    return result;
+  }
+
+  /** The staking reward, or null when it cannot be read. */
+  stakingReward(id: string): Promise<StakingRewardInfo | null> {
+    if (!LOOKUP_ID.test(id)) return Promise.resolve(null);
+    return this.costRead(this.rewardCache, id, () => this.ctx.costs.stakingReward(id));
+  }
+
+  /** The schedule, or null when it cannot be read. */
+  rewardSchedule(denom: string, id: string): Promise<RewardScheduleInfo | null> {
+    if (!LOOKUP_DENOM.test(denom) || !LOOKUP_ID.test(id)) return Promise.resolve(null);
+    return this.costRead(this.scheduleCache, `${denom} ${id}`, () =>
+      this.ctx.costs.rewardSchedule(denom, id),
+    );
+  }
+
+  /** The denom's running raffle, or null when it cannot be read. */
+  raffle(denom: string): Promise<RaffleInfo | null> {
+    if (!LOOKUP_DENOM.test(denom)) return Promise.resolve(null);
+    return this.costRead(this.raffleCache, denom, () => this.ctx.costs.raffle(denom));
+  }
+
+  /** Whether the address is a publisher; null when that cannot be read. */
+  publisher(address: string): Promise<PublisherRead | null> {
+    if (!LOOKUP_ADDRESS.test(address)) return Promise.resolve(null);
+    return this.costRead(this.publisherCache, address, () =>
+      this.ctx.costs.publisher(address).then((found) => ({ found })),
+    );
+  }
+
+  /** DAO module params, or null when they cannot be read. */
+  daoParams(): Promise<DaoParams | null> {
+    this.daoParamsCache ??= Promise.resolve()
+      .then(() => this.ctx.costs.daoParams())
+      .catch(() => null);
+    return this.daoParamsCache;
+  }
+
+  /** The DAO, or null when it cannot be read. */
+  dao(id: bigint): Promise<DaoInfo | null> {
+    return this.costRead(this.daoCache, id.toString(), () => this.ctx.costs.dao(id));
+  }
+
+  /** The token's holder reward, or null when it cannot be read. */
+  denomReward(denom: string): Promise<DenomRewardInfo | null> {
+    if (!LOOKUP_DENOM.test(denom)) return Promise.resolve(null);
+    return this.costRead(this.denomRewardCache, denom, () => this.ctx.costs.denomReward(denom));
+  }
+
+  /** A rewards module fee as a row value; `fallback` when it could not be read. */
+  async rewardsFee(key: keyof RewardsParams, fallback = CREATION_FEE): Promise<string> {
+    return this.fee((await this.rewardsParams())?.[key], fallback);
+  }
+
   /** A fee from chain params as text; `fallback` when it could not be read. */
   async fee(coin: CoinAmount | undefined, fallback: string): Promise<string> {
     if (!coin) return fallback;
-    return coin.amount === 0n ? 'None' : this.money(coin.denom, coin.amount);
+    return coin.amount === 0n ? 'None' : this.money(coin.denom, coin.amount, true);
   }
 
   async creationFee(source: 'market' | 'token'): Promise<SummaryRow> {
@@ -402,6 +674,13 @@ class Lookups {
       this.fee(maker, TRADING_FEE),
       this.fee(taker, TRADING_FEE),
     ]);
+    if (makerText === 'None' && takerText === 'None') return ['Trading fee', 'None'];
+    if (makerText === 'None') {
+      return ['Trading fee', `${takerText} if it fills at once, none if it waits on the book`];
+    }
+    if (takerText === 'None') {
+      return ['Trading fee', `${makerText} if it waits on the book, none if it fills at once`];
+    }
     return [
       'Trading fee',
       `${makerText} if it waits on the book, ${takerText} if it fills at once`,
@@ -425,8 +704,9 @@ class Lookups {
     return t.exact ? `${text} ${t.symbol}` : `${text} ${t.symbol} (base units)`;
   }
 
-  async coins(coins: Coin[]): Promise<string> {
-    const parts = await Promise.all(coins.map((c) => this.money(c.denom, c.amount)));
+  /** Coins as text; `full` as for `money`. */
+  async coins(coins: Coin[], full = false): Promise<string> {
+    const parts = await Promise.all(coins.map((c) => this.money(c.denom, c.amount, full)));
     return parts.join(', ');
   }
 
@@ -471,23 +751,31 @@ function unknownParts(msg: AnyMsg, sub?: string): Parts {
 async function sendParts(l: Lookups, msg: MsgSend): Promise<Parts> {
   const to = l.who(msg.toAddress);
   const rows: SummaryRow[] = [['To', safeText(msg.toAddress, 80), 'mono']];
-  for (const coin of msg.amount) rows.push(['Amount', await l.money(coin.denom, coin.amount)]);
+  for (const coin of msg.amount) {
+    rows.push(['Amount', await l.money(coin.denom, coin.amount, true)]);
+  }
   const [only] = msg.amount;
   const hero =
     msg.amount.length === 1 && only
-      ? await l.money(only.denom, only.amount)
+      ? await l.money(only.denom, only.amount, true)
       : msg.amount.length === 0
         ? 'No tokens'
         : `${String(msg.amount.length)} tokens`;
-  const readable = allUint(...msg.amount.map((c) => c.amount));
-  return {
-    level: readable ? 'normal' : 'unknown',
-    icon: 'send',
-    title: 'Send',
-    hero,
-    sub: `to ${to}`,
-    rows,
-  };
+  // Several tokens do not fit the hero: the charge line lists them.
+  const many = msg.amount.length > 1 ? await l.coins(msg.amount, true) : null;
+  return paying(
+    {
+      level: 'normal',
+      icon: 'send',
+      title: 'Send',
+      hero,
+      sub: `to ${to}`,
+      rows,
+      ...paysOf(charges(many, [], 'Sends')),
+      ...spentOf(msg.amount.length === 1 ? hero : null),
+    },
+    ...msg.amount.map((c) => c.amount),
+  );
 }
 
 /** The denoms a swap route passes through, as symbols; unknown pools show their id. */
@@ -524,21 +812,25 @@ async function routePath(
 
 async function swapParts(l: Lookups, msg: MsgMultiSwap): Promise<Parts> {
   const [pay, get, route, fee] = await Promise.all([
-    l.money(msg.input.denom, msg.input.amount),
+    l.money(msg.input.denom, msg.input.amount, true),
     l.money(msg.minOutput.denom, msg.minOutput.amount),
     routePath(l, msg),
     l.takerFee(),
   ]);
-  return {
-    // A route that does not end in the denom the swap promises is not what it says it is.
-    level:
-      route.consistent && allUint(msg.input.amount, msg.minOutput.amount) ? 'normal' : 'unknown',
-    icon: 'swap',
-    title: 'Swap',
-    hero: pay,
-    sub: `for at least ${get}`,
-    rows: [['Route', route.path.join(' → ')], ['You pay', pay], ['You get at least', get], fee],
-  };
+  return paying(
+    {
+      // A route that does not end in the denom the swap promises is not what it says it is.
+      level: route.consistent && allUint(msg.minOutput.amount) ? 'normal' : 'unknown',
+      icon: 'swap',
+      title: 'Swap',
+      hero: pay,
+      sub: `for at least ${get}`,
+      rows: [['Route', route.path.join(' → ')], ['You pay', pay], ['You get at least', get], fee],
+      ...paysOf(charges(null, [feeCharge(fee[1], 'trading fee')])),
+      spent: pay,
+    },
+    msg.input.amount,
+  );
 }
 
 function orderTitle(type: string, buy: string, sell: string, other: string): string {
@@ -552,7 +844,8 @@ async function createOrderParts(l: Lookups, msg: MsgCreateOrder): Promise<Parts>
   const amount = toUint(msg.amount);
   if (!market || amount === null || !isDecimal(msg.price)) {
     // Nothing to convert with: show what the message says, in the chain's units.
-    return {
+    const fee = await l.orderFee();
+    const parts: Parts = {
       level: known && amount !== null && isDecimal(msg.price) ? 'normal' : 'unknown',
       icon: 'order',
       title,
@@ -562,10 +855,27 @@ async function createOrderParts(l: Lookups, msg: MsgCreateOrder): Promise<Parts>
         ['Market', safeText(msg.marketId), 'mono'],
         ['Amount', `${safeText(msg.amount, 40)} (base units)`],
         ['Price', `${safeText(msg.price, 40)} (base units)`],
-        await l.orderFee(),
+        fee,
       ],
       marketId: msg.marketId,
+      ...paysOf(charges(null, [feeCharge(fee[1], 'trading fee')])),
+      // A sell gives up its amount, readable here in the chain's units.
+      ...spentOf(
+        msg.orderType === 'sell' && amount !== null ? `${amount.toString()} (base units)` : null,
+      ),
     };
+    // A buy pays amount × price in the market's quote token: without the market, no total.
+    if (msg.orderType === 'buy' && !market && amount !== null && isDecimal(msg.price)) {
+      return {
+        ...parts,
+        level: 'dangerous',
+        danger: costDanger(
+          "A buy order pays its amount × its price in the market's quote token, and the wallet cannot read the market.",
+        ),
+        pays: COST_LINE_UNREAD,
+      };
+    }
+    return pricing(parts, [msg.price]);
   }
   const [base, quote] = await Promise.all([l.token(market.base), l.token(market.quote)]);
   const pair = `${base.symbol}/${quote.symbol}`;
@@ -573,22 +883,22 @@ async function createOrderParts(l: Lookups, msg: MsgCreateOrder): Promise<Parts>
   const price = `${priceText(displayPrice(msg.price, base.decimals, quote.decimals))} ${quote.symbol}${exact ? '' : ' (base units)'}`;
   // A buyer pays at least this much; a seller gets at most this much.
   const total = totalQuote(amount, msg.price, msg.orderType === 'buy' ? 'up' : 'down');
-  const amountText = await l.money(market.base, amount);
+  // Shown in full on the side that is given up: the total of a buy, the amount of a sell.
+  const buy = msg.orderType === 'buy';
+  const amountText = await l.money(market.base, amount, !buy);
+  const [totalText, fee] = await Promise.all([l.money(market.quote, total, buy), l.orderFee()]);
   return {
     level: known ? 'normal' : 'unknown',
     icon: 'order',
     title,
     hero: amountText,
     sub: `${pair} at ${price}`,
-    rows: [
-      ['Market', pair],
-      ['Amount', amountText],
-      ['Price', price],
-      ['Total', await l.money(market.quote, total)],
-      await l.orderFee(),
-    ],
+    rows: [['Market', pair], ['Amount', amountText], ['Price', price], ['Total', totalText], fee],
     marketId: market.id,
     marketPair: pair,
+    // A buyer pays the total, which the hero does not show; a seller pays the amount it shows.
+    ...paysOf(charges(buy ? totalText : null, [feeCharge(fee[1], 'trading fee')])),
+    ...spentOf(buy ? null : amountText),
   };
 }
 
@@ -650,7 +960,8 @@ async function fillOrdersParts(l: Lookups, msg: MsgFillOrders): Promise<Parts> {
     const marketRow: SummaryRow = market
       ? ['Market', pair]
       : ['Market', safeText(msg.marketId), 'mono'];
-    return {
+    const fee = await l.takerFee();
+    const parts: Parts = {
       level: 'unknown',
       icon: 'order',
       title: 'Fill orders',
@@ -662,11 +973,35 @@ async function fillOrdersParts(l: Lookups, msg: MsgFillOrders): Promise<Parts> {
           `Order ${String(i + 1)}`,
           `${safeText(item.amount, 40)} @ ${safeText(item.price, 40)} (base units)`,
         ]),
-        await l.takerFee(),
+        fee,
       ],
+      ...paysOf(charges(null, [feeCharge(fee[1], 'trading fee')])),
       marketId: msg.marketId,
       ...(market ? { marketPair: pair } : {}),
+      // A sell of readable items gives up their amounts, in the chain's units.
+      ...spentOf(
+        msg.orderType === 'buy' && items.length === count && count > 0
+          ? `${items.reduce((sum, item) => sum + item.amount, 0n).toString()} (base units)`
+          : null,
+      ),
     };
+    // A buyer pays amount × price of each order in the quote token: without the market or
+    // every order, no total.
+    if (buying && count > 0 && !msg.orders.some((item) => signedPrice(item.price))) {
+      return {
+        ...parts,
+        level: 'dangerous',
+        costUnread: true,
+        danger: costDanger(
+          "Filling sell orders pays each order's amount × its price in the market's quote token, and the wallet cannot work out that total.",
+        ),
+        pays: COST_LINE_UNREAD,
+      };
+    }
+    return pricing(
+      parts,
+      msg.orders.map((item) => item.price),
+    );
   }
   const [base, quote] = await Promise.all([l.token(market.base), l.token(market.quote)]);
   const pair = `${base.symbol}/${quote.symbol}`;
@@ -689,7 +1024,8 @@ async function fillOrdersParts(l: Lookups, msg: MsgFillOrders): Promise<Parts> {
   const [hero, sub, baseLabel, quoteLabel] = buying
     ? [`You pay up to ${quoteText}`, `You get ${baseText}`, 'You get', 'You pay up to']
     : [`You get ${quoteText}`, `You pay ${baseText}`, 'You pay', 'You get'];
-  rows.push([baseLabel, baseText], [quoteLabel, quoteText], await l.takerFee());
+  const fee = await l.takerFee();
+  rows.push([baseLabel, baseText], [quoteLabel, quoteText], fee);
   return {
     level: 'normal',
     icon: 'order',
@@ -699,6 +1035,8 @@ async function fillOrdersParts(l: Lookups, msg: MsgFillOrders): Promise<Parts> {
     rows,
     marketId: market.id,
     marketPair: pair,
+    ...paysOf(charges(null, [feeCharge(fee[1], 'trading fee')])),
+    spent: buying ? `up to ${quoteText}` : baseText,
   };
 }
 
@@ -710,30 +1048,41 @@ async function poolPair(l: Lookups, poolId: string): Promise<{ pool: Pool | null
   };
 }
 
+/** LP shares in full: a real position can be a fraction far below one share. */
 const lp = (amount: string): string => {
   const value = toUint(amount);
-  return value === null ? safeText(amount, 40) : formatAmount(value, LP_DECIMALS);
+  return value === null
+    ? safeText(amount, 40)
+    : formatAmount(value, LP_DECIMALS, { maxFraction: LP_DECIMALS });
 };
 
 async function addLiquidityParts(l: Lookups, msg: MsgAddLiquidity): Promise<Parts> {
   const { pool, pair } = await poolPair(l, msg.poolId);
   const [base, quote] = pool
-    ? await Promise.all([l.money(pool.base, msg.baseAmount), l.money(pool.quote, msg.quoteAmount)])
+    ? await Promise.all([
+        l.money(pool.base, msg.baseAmount, true),
+        l.money(pool.quote, msg.quoteAmount, true),
+      ])
     : [
         `${safeText(msg.baseAmount, 40)} (base units)`,
         `${safeText(msg.quoteAmount, 40)} (base units)`,
       ];
-  return {
-    level: allUint(msg.baseAmount, msg.quoteAmount, msg.minLpTokens) ? 'normal' : 'unknown',
-    icon: 'liquidity',
-    title: 'Add liquidity',
-    hero: `${base} + ${quote}`,
-    sub: pool ? `to the ${pair} pool` : `to ${pair}`,
-    rows: [
-      ['Pool', pair],
-      ['Min LP tokens', lp(msg.minLpTokens)],
-    ],
-  };
+  return paying(
+    {
+      level: allUint(msg.minLpTokens) ? 'normal' : 'unknown',
+      icon: 'liquidity',
+      title: 'Add liquidity',
+      hero: `${base} + ${quote}`,
+      spent: `${base} + ${quote}`,
+      sub: pool ? `to the ${pair} pool` : `to ${pair}`,
+      rows: [
+        ['Pool', pair],
+        ['Min LP tokens', lp(msg.minLpTokens)],
+      ],
+    },
+    msg.baseAmount,
+    msg.quoteAmount,
+  );
 }
 
 async function removeLiquidityParts(l: Lookups, msg: MsgRemoveLiquidity): Promise<Parts> {
@@ -741,17 +1090,21 @@ async function removeLiquidityParts(l: Lookups, msg: MsgRemoveLiquidity): Promis
   const [base, quote] = pool
     ? await Promise.all([l.money(pool.base, msg.minBase), l.money(pool.quote, msg.minQuote)])
     : [`${safeText(msg.minBase, 40)} (base units)`, `${safeText(msg.minQuote, 40)} (base units)`];
-  return {
-    level: allUint(msg.lpTokens, msg.minBase, msg.minQuote) ? 'normal' : 'unknown',
-    icon: 'liquidity',
-    title: 'Remove liquidity',
-    hero: `${lp(msg.lpTokens)} LP`,
-    sub: pool ? `from the ${pair} pool` : `from ${pair}`,
-    rows: [
-      ['Pool', pair],
-      ['You get at least', `${base} + ${quote}`],
-    ],
-  };
+  return paying(
+    {
+      level: allUint(msg.minBase, msg.minQuote) ? 'normal' : 'unknown',
+      icon: 'liquidity',
+      title: 'Remove liquidity',
+      hero: `${lp(msg.lpTokens)} LP`,
+      spent: `${lp(msg.lpTokens)} LP`,
+      sub: pool ? `from the ${pair} pool` : `from ${pair}`,
+      rows: [
+        ['Pool', pair],
+        ['You get at least', `${base} + ${quote}`],
+      ],
+    },
+    msg.lpTokens,
+  );
 }
 
 /** Coins as the chain's msg server reads them: `1000ubze,5factory/…/x`, whole units only. */
@@ -770,7 +1123,7 @@ function parseCoinString(raw: string): Coin[] | null {
 
 async function burnParts(l: Lookups, msg: MsgFundBurner): Promise<Parts> {
   const coins = parseCoinString(msg.amount);
-  const amount = coins ? await l.coins(coins) : safeText(msg.amount, 200);
+  const amount = coins ? await l.coins(coins, true) : safeText(msg.amount, 200);
   return {
     // Coins we cannot read are coins we cannot vouch for.
     level: coins ? 'normal' : 'unknown',
@@ -779,23 +1132,49 @@ async function burnParts(l: Lookups, msg: MsgFundBurner): Promise<Parts> {
     hero: amount,
     sub: 'sent to the burner',
     rows: [['Amount', amount]],
+    ...spentOf(coins ? amount : null),
   };
 }
 
 async function raffleParts(l: Lookups, msg: MsgJoinRaffle): Promise<Parts> {
-  const symbol = (await l.token(msg.denom)).symbol;
-  const tickets = msg.tickets.toString();
+  const [symbol, raffle] = await Promise.all([
+    l.token(msg.denom).then((t) => t.symbol),
+    l.raffle(msg.denom),
+  ]);
+  const tickets = plural(msg.tickets, 'ticket');
+  const base = { icon: 'raffle' as const, title: 'Join raffle' };
+  // The price is the raffle's, set by whoever started it, and not part of the message.
+  if (!raffle) {
+    return {
+      ...base,
+      level: 'dangerous',
+      hero: tickets,
+      sub: `${symbol} raffle`,
+      rows: [
+        ['Raffle', symbol],
+        ['Tickets', group(msg.tickets.toString())],
+        ['You pay', COST_UNREAD],
+      ],
+      danger: costDanger(`You pay ${tickets} at the ticket price of the ${symbol} raffle.`),
+      pays: COST_LINE_UNREAD,
+    };
+  }
+  const [price, total] = await Promise.all([
+    l.money(msg.denom, raffle.ticketPrice),
+    l.money(msg.denom, raffle.ticketPrice * msg.tickets, true),
+  ]);
   return {
-    level: 'normal',
-    icon: 'raffle',
-    title: 'Join raffle',
-    hero: `${tickets} ${msg.tickets === 1n ? 'ticket' : 'tickets'}`,
-    sub: `${symbol} raffle`,
+    ...base,
+    level: msg.tickets > 0n && raffle.ticketPrice > 0n ? 'normal' : 'unknown',
+    hero: total,
+    spent: total,
+    sub: `for ${tickets} in the ${symbol} raffle`,
     rows: [
       ['Raffle', symbol],
-      ['Tickets', tickets],
-      // The price is paid out of the wallet and not part of the message.
-      ['Cost', `Tickets × the raffle's ticket price, paid in ${symbol}`],
+      ['Tickets', group(msg.tickets.toString())],
+      // The message names no price: the raffle's price when the transaction runs is paid.
+      ['Current ticket price', price],
+      ['You pay', `${total} at the current price`],
     ],
   };
 }
@@ -841,7 +1220,7 @@ async function permissionText(l: Lookups, grant: Grant): Promise<string> {
       case SendAuthorization.typeUrl: {
         const send = SendAuthorization.decode(auth.value);
         const limit = send.spendLimit.length
-          ? `up to ${await l.coins(send.spendLimit)}`
+          ? `up to ${await l.coins(send.spendLimit, true)}`
           : 'with no limit';
         const where = send.allowList.length
           ? ` to ${String(send.allowList.length)} chosen ${send.allowList.length === 1 ? 'address' : 'addresses'}`
@@ -851,13 +1230,13 @@ async function permissionText(l: Lookups, grant: Grant): Promise<string> {
       case StakeAuthorization.typeUrl: {
         const stake = StakeAuthorization.decode(auth.value);
         const action = STAKE_ACTIONS[stake.authorizationType] ?? 'Staking';
-        return `${action} ${stake.maxTokens ? `up to ${await l.coins([stake.maxTokens])}` : 'with no limit'}`;
+        return `${action} ${stake.maxTokens ? `up to ${await l.coins([stake.maxTokens], true)}` : 'with no limit'}`;
       }
       case TransferAuthorization.typeUrl: {
         const transfer = TransferAuthorization.decode(auth.value);
         const limits = await Promise.all(
           transfer.allocations.map((a) =>
-            a.spendLimit.length ? l.coins(a.spendLimit) : Promise.resolve('no limit'),
+            a.spendLimit.length ? l.coins(a.spendLimit, true) : Promise.resolve('no limit'),
           ),
         );
         return `IBC transfers (${limits.length ? limits.join('; ') : 'no limit'})`;
@@ -906,7 +1285,7 @@ async function allowanceLimit(
   if (!isAnyLike(allowance) || depth > 4) return unknown;
   try {
     const basic = async (a: BasicAllowance) => ({
-      limit: a.spendLimit.length ? await l.coins(a.spendLimit) : 'No limit',
+      limit: a.spendLimit.length ? await l.coins(a.spendLimit, true) : 'No limit',
       expires: expiry(a.expiration),
     });
     switch (allowance.typeUrl) {
@@ -916,10 +1295,10 @@ async function allowanceLimit(
         const periodic = PeriodicAllowance.decode(allowance.value);
         const overall = await basic(periodic.basic);
         const perPeriod = periodic.periodSpendLimit.length
-          ? await l.coins(periodic.periodSpendLimit)
+          ? await l.coins(periodic.periodSpendLimit, true)
           : 'no limit';
         return {
-          limit: `${overall.limit} in total, ${perPeriod} per period`,
+          limit: `${overall.limit} in total, ${perPeriod} every ${periodText(periodic.period)}`,
           expires: overall.expires,
         };
       }
@@ -1070,9 +1449,64 @@ function execDanger(l: Lookups, authorities: Authority[]): DangerNotice {
   };
 }
 
+/** "You pay" and the like, said of whichever account runs a wrapped message. */
+const PAYER_WORDS: readonly (readonly [RegExp, string])[] = [
+  [/^You pay\b/, 'Pays'],
+  [/^You get\b/, 'Gets'],
+  [/^You add\b/, 'Adds'],
+  [/ · you sell$/, ' · sells'],
+  [/ · you buy$/, ' · buys'],
+];
+
+/** The wallet's own texts that speak of "you", as said of the account a message runs from. */
+const PAYER_TEXTS: Readonly<Record<string, string>> = {
+  'Pot you add': 'Pot added',
+  'Your stake': "The account's stake",
+  'Your rewards': "The account's rewards",
+  'Your future staking rewards go there': "The account's future staking rewards go there",
+  'your rewards for holding it': "the account's rewards for holding it",
+  'you become its admin': 'the account becomes its admin',
+  'a staking reward you created': 'a staking reward the account created',
+  'withdraws your proposal from the vote': "withdraws the account's proposal from the vote",
+};
+
+function payerNeutral(text: string): string {
+  if (Object.hasOwn(PAYER_TEXTS, text)) return PAYER_TEXTS[text] ?? text;
+  for (const [you, them] of PAYER_WORDS) {
+    if (you.test(text)) return text.replace(you, them);
+  }
+  return text;
+}
+
+/**
+ * A wrapped message that another account runs: its texts no longer say "you", since the
+ * account it runs from pays, not the signer.
+ */
+function runByOther(p: Parts): Parts {
+  return {
+    ...p,
+    hero: payerNeutral(p.hero),
+    sub: payerNeutral(p.sub),
+    rows: p.rows.map((r): SummaryRow => {
+      const label = payerNeutral(r[0]);
+      return r.length === 3 ? [label, r[1], r[2]] : [label, r[1]];
+    }),
+    ...paysOf(p.pays === undefined ? undefined : payerNeutral(p.pays)),
+    ...(p.charged
+      ? {
+          charged: p.charged.map((c) => ('said' in c ? { ...c, said: payerNeutral(c.said) } : c)),
+        }
+      : {}),
+  };
+}
+
 /** A wrapped message that could not be summarised. */
 function unreadableParts(msg: AnyMsg): Parts {
-  return { ...unknownParts(msg, `${safeText(msg.typeUrl)} (unreadable)`), level: 'dangerous' };
+  return {
+    ...unknownParts(msg, `${safeText(msg.typeUrl)} (unreadable)`),
+    level: 'dangerous',
+    costUnread: true,
+  };
 }
 
 const NESTED_LABEL = /^Message (\d+(?:\.\d+)*)$/;
@@ -1133,6 +1567,57 @@ function wrappedRows(
 }
 
 /**
+ * What one shown message of an exec gives up, moves and charges, in full. A message the wallet
+ * cannot fully read says so, unless its own lines already do: a fee alone is not its amount.
+ */
+function messageCharge(p: Parts): string | null {
+  const said = [p.spent, p.pays].filter((t): t is string => t !== undefined);
+  const unread = p.pays === COST_LINE_UNREAD || p.pays === LOCK_LINE_UNREAD;
+  if (!unread && p.spent === undefined && (p.level === 'unknown' || p.unreadable || p.costUnread)) {
+    said.push("what this costs couldn't be read");
+  } else if (!unread && p.costUnread) {
+    // An amount written in a way the chain may read as another number than the one shown.
+    said.push('its amount may not be read as shown');
+  }
+  if (said.length === 0) return null;
+  const [first = '', ...rest] = said;
+  const lower = (t: string) => t.charAt(0).toLowerCase() + t.slice(1);
+  return [first.charAt(0).toUpperCase() + first.slice(1), ...rest.map(lower)].join('; ');
+}
+
+/**
+ * The lines of an exec's charge line: each shown message that gives up, moves or charges
+ * something, under its number (`2.1` inside a nested exec), and how many are not listed.
+ */
+function execCharges(inner: Parts[]): ExecCharge[] {
+  const lines: ExecCharge[] = [];
+  inner.slice(0, MAX_EXEC_ROWS).forEach((p, i) => {
+    if (p.charged) {
+      for (const line of p.charged) lines.push({ ...line, at: [i + 1, ...line.at] });
+      return;
+    }
+    const said = messageCharge(p);
+    if (said !== null) lines.push({ at: [i + 1], title: p.title, said });
+  });
+  const more = inner.length - MAX_EXEC_ROWS;
+  if (more > 0) lines.push({ at: [], more });
+  return lines;
+}
+
+/** An exec's charge line, from its lines. */
+function execChargeLine(lines: ExecCharge[]): string | undefined {
+  const texts = lines.map((line) => {
+    const n = line.at.map(String).join('.');
+    if ('more' in line) {
+      const rest = `${String(line.more)} more ${line.more === 1 ? 'message is' : 'messages are'} not listed`;
+      return n === '' ? rest : `Message ${n}: ${rest}`;
+    }
+    return `Message ${n}, ${line.title}: ${line.said}`;
+  });
+  return texts.length === 0 ? undefined : texts.join(' · ');
+}
+
+/**
  * `me` is the grantee of the outermost exec, which the request checks pin to the signing
  * address; nested execs compare their messages' signers with it too. Only the first
  * `MAX_EXEC_ROWS` messages are shown; the rest are summarised without node calls and warned
@@ -1141,7 +1626,9 @@ function wrappedRows(
 async function execParts(l: Lookups, msg: MsgExec, depth: number, me?: string): Promise<Parts> {
   const self = me ?? msg.grantee;
   const authorities = msg.msgs.map((m) => authorityOf(self, m, depth + 1));
-  const inner = await wrappedParts(l, msg.msgs, depth, self);
+  const inner = (await wrappedParts(l, msg.msgs, depth, self)).map((p, i) =>
+    authorities[i]?.kind === 'own' ? p : runByOther(p),
+  );
   const nested: DangerNotice[] = [];
   // A hidden message needs a look unless it is an ordinary message of another readable account.
   let flagged = 0;
@@ -1179,11 +1666,18 @@ async function execParts(l: Lookups, msg: MsgExec, depth: number, me?: string): 
       rows: [authorityRow(onlyAuthority), ...only.rows],
       danger,
       nested,
+      ...paysOf(only.pays),
+      ...spentOf(only.spent),
+      ...(only.costUnread || only.unreadable || only.level === 'unknown'
+        ? { costUnread: true as const }
+        : {}),
+      ...(only.charged ? { charged: only.charged } : {}),
     };
   }
   const rows = wrappedRows(msg.msgs, inner, (i) =>
     authorityRow(authorities[i] ?? { kind: 'unknown' }),
   );
+  const charged = execCharges(inner);
   const count = msg.msgs.length;
   return {
     level: 'dangerous',
@@ -1194,6 +1688,8 @@ async function execParts(l: Lookups, msg: MsgExec, depth: number, me?: string): 
     rows,
     danger,
     nested,
+    ...paysOf(execChargeLine(charged)),
+    charged,
   };
 }
 
@@ -1233,7 +1729,7 @@ function governanceParts(typeUrl: string, action: string): Parts {
 // ---- tradebin: markets and pools ----
 
 async function createMarketParts(l: Lookups, msg: MsgCreateMarket): Promise<Parts> {
-  const pair = await l.pair(msg.base, msg.quote);
+  const [pair, fee] = await Promise.all([l.pair(msg.base, msg.quote), l.creationFee('market')]);
   return {
     level: 'normal',
     icon: 'create',
@@ -1244,33 +1740,66 @@ async function createMarketParts(l: Lookups, msg: MsgCreateMarket): Promise<Part
       ['Market', pair],
       ['Base', safeText(msg.base, 80), 'mono'],
       ['Quote', safeText(msg.quote, 80), 'mono'],
-      await l.creationFee('market'),
+      fee,
     ],
+    ...paysOf(charges(null, [feeCharge(fee[1], 'creation fee')])),
   };
+}
+
+/** Who gets the swap fee of a pool, as the JSON of `fee_dest` says; never guessed. */
+function feeSplitText(raw: string): string {
+  const unreadable = `Unreadable (${safeText(raw, 80)})`;
+  const obj = raw.length > 512 || hasRepeatedKey(raw) ? null : parseObject(raw);
+  if (!obj || Object.keys(obj).length !== 3) return unreadable;
+  const parts: string[] = [];
+  for (const [key, label] of [
+    ['providers', 'to liquidity providers'],
+    ['treasury', 'to the treasury'],
+    ['burner', 'burned'],
+  ] as const) {
+    // The chain reads this with Go's JSON, which matches a key in any letter case.
+    const name = onlyKey(obj, key);
+    const value = typeof name === 'string' ? obj[name] : undefined;
+    if (typeof value !== 'string' || !isDecimal(value)) return unreadable;
+    parts.push(`${percentText(value)} ${label}`);
+  }
+  return parts.join(', ');
 }
 
 async function createPoolParts(l: Lookups, msg: MsgCreateLiquidityPool): Promise<Parts> {
   const [pair, base, quote, fee] = await Promise.all([
     l.pair(msg.base, msg.quote),
-    l.money(msg.base, msg.initialBase),
-    l.money(msg.quote, msg.initialQuote),
+    l.money(msg.base, msg.initialBase, true),
+    l.money(msg.quote, msg.initialQuote, true),
     l.creationFee('market'),
   ]);
-  const valid = toUint(msg.initialBase) !== null && toUint(msg.initialQuote) !== null;
-  return {
-    level: valid ? 'normal' : 'unknown',
-    icon: 'liquidity',
-    title: 'Create pool',
-    hero: pair,
-    sub: `${base} + ${quote}`,
-    rows: [
-      ['Pool', pair],
-      ['You add', `${base} + ${quote}`],
-      ['Swap fee', safeText(msg.fee, 40)],
-      ['Kind', msg.stable ? 'Stable' : 'Standard'],
-      fee,
-    ],
-  };
+  return paying(
+    {
+      // The chain sends every LP token of the first deposit to the burner's black hole.
+      level: 'dangerous',
+      icon: 'liquidity',
+      title: 'Create pool',
+      hero: pair,
+      sub: `${base} + ${quote}, locked for good`,
+      spent: `${base} + ${quote}`,
+      rows: [
+        ['Pool', pair],
+        ['You add', `${base} + ${quote}`],
+        ['You get back', 'Nothing: this deposit can never be withdrawn'],
+        ['Swap fee', percentText(msg.fee)],
+        ['Swap fee goes', feeSplitText(msg.feeDest)],
+        ['Kind', msg.stable ? 'Stable' : 'Standard'],
+        fee,
+      ],
+      danger: {
+        title: 'You can never withdraw this deposit',
+        text: `The chain locks the first liquidity of a new pool for good: you get no LP tokens for ${base} + ${quote}. Continue only if you mean to give them to the pool.`,
+      },
+      ...paysOf(charges(null, [feeCharge(fee[1], 'creation fee')])),
+    },
+    msg.initialBase,
+    msg.initialQuote,
+  );
 }
 
 // ---- rewards: staking rewards ----
@@ -1293,18 +1822,38 @@ function rewardIdParts(
   };
 }
 
-function joinStakingParts(msg: MsgJoinStaking): Parts {
+/** `None`, or a number of days. */
+const lockText = (days: number): string => (days === 0 ? 'None' : plural(BigInt(days), 'day'));
+
+async function joinStakingParts(l: Lookups, msg: MsgJoinStaking): Promise<Parts> {
   // The staked token is the reward's, which the message does not name.
+  const reward = await l.stakingReward(msg.rewardId);
+  const sub = `in reward ${idText(msg.rewardId)}`;
+  if (!reward) {
+    return {
+      ...rewardIdParts('stake', 'Stake', baseUnits(msg.amount), sub, msg.rewardId, [
+        ['Amount', `${baseUnits(msg.amount)} of a token the wallet cannot read`],
+        ['Lock after unstaking', COST_UNREAD],
+      ]),
+      level: 'dangerous',
+      danger: costDanger(
+        `This locks ${baseUnits(msg.amount)} of the reward's staking token, for as long as the reward says.`,
+      ),
+      pays: LOCK_LINE_UNREAD,
+    };
+  }
+  const [amount, minStake] = await Promise.all([
+    l.money(reward.stakingDenom, msg.amount, true),
+    l.money(reward.stakingDenom, reward.minStake),
+  ]);
   return {
-    ...rewardIdParts(
-      'stake',
-      'Stake',
-      baseUnits(msg.amount),
-      `in reward ${idText(msg.rewardId)}`,
-      msg.rewardId,
-      [['Amount', `${baseUnits(msg.amount)}, in the reward's staking token`]],
-    ),
+    ...rewardIdParts('stake', 'Stake', amount, sub, msg.rewardId, [
+      ['Amount', amount],
+      ['Lock after unstaking', lockText(reward.lock)],
+      ['Minimum stake', minStake],
+    ]),
     level: toUint(msg.amount) === null ? 'unknown' : 'normal',
+    spent: amount,
   };
 }
 
@@ -1312,60 +1861,124 @@ async function createStakingRewardParts(l: Lookups, msg: MsgCreateStakingReward)
   const total = product(msg.prizeAmount, msg.duration);
   const [perDay, totalText, staked, minStake] = await Promise.all([
     l.money(msg.prizeDenom, msg.prizeAmount),
-    total === null ? Promise.resolve(null) : l.money(msg.prizeDenom, total),
+    total === null ? Promise.resolve(null) : l.money(msg.prizeDenom, total, true),
     l.token(msg.stakingDenom),
     l.money(msg.stakingDenom, msg.minStake),
   ]);
   const days = daysText(msg.duration);
+  const fee = await l.rewardsFee('createStakingRewardFee');
+  return totalKnown(
+    {
+      level: toUint(msg.minStake) !== null && toUint(msg.lock) !== null ? 'normal' : 'unknown',
+      icon: 'rewards',
+      title: 'Create staking reward',
+      ...spentOf(totalText),
+      hero: totalText ?? `Reward for ${staked.symbol} stakers`,
+      sub: `over ${days}, for ${staked.symbol} stakers`,
+      rows: [
+        ['Prize per day', perDay],
+        ['Duration', days],
+        ['Staked token', staked.symbol],
+        ['Minimum stake', minStake],
+        ['Lock after unstaking', daysText(msg.lock)],
+        ['You pay', totalText ?? COST_UNREAD],
+        ['Creation fee', fee],
+      ],
+      ...paysOf(charges(null, [feeCharge(fee, 'creation fee')])),
+    },
+    totalText,
+    'the prize per day × the duration',
+  );
+}
+
+/**
+ * `p` as it is when its total is known. A total the wallet cannot work out from the message is
+ * a cost it cannot read: the chain reads some of these numbers more loosely than the wallet.
+ */
+function totalKnown(p: Parts, total: string | null, what: string): Parts {
+  if (total !== null) return p;
   return {
-    level:
-      total !== null && toUint(msg.minStake) !== null && toUint(msg.lock) !== null
-        ? 'normal'
-        : 'unknown',
-    icon: 'rewards',
-    title: 'Create staking reward',
-    hero: totalText ?? perDay,
-    sub: `over ${days}, for ${staked.symbol} stakers`,
-    rows: [
-      ['Prize per day', perDay],
-      ['Duration', days],
-      ['Staked token', staked.symbol],
-      ['Minimum stake', minStake],
-      ['Lock after unstaking', daysText(msg.lock)],
-      ['You pay', `${totalText ?? 'Prize per day × duration'} + the chain's creation fee`],
-    ],
+    ...p,
+    level: 'dangerous',
+    danger: costDanger(`You pay ${what}, and the wallet cannot work that out from this request.`),
+    pays: COST_LINE_UNREAD,
   };
 }
 
-function updateStakingRewardParts(msg: MsgUpdateStakingReward): Parts {
+async function updateStakingRewardParts(l: Lookups, msg: MsgUpdateStakingReward): Promise<Parts> {
   const days = daysText(msg.duration);
+  const extra = toUint(msg.duration);
+  // Anyone can extend any reward: the signer pays its daily prize for every extra day.
+  const reward = await l.stakingReward(msg.rewardId);
+  if (!reward || extra === null) {
+    return {
+      ...rewardIdParts(
+        'rewards',
+        'Extend staking reward',
+        `Reward ${idText(msg.rewardId)}`,
+        `by ${days}`,
+        msg.rewardId,
+        [
+          ['Extra days', days],
+          ['You pay', COST_UNREAD],
+        ],
+      ),
+      level: 'dangerous',
+      danger: costDanger(`You pay the reward's daily prize × ${days}.`),
+      pays: COST_LINE_UNREAD,
+    };
+  }
+  const [total, perDay, staked] = await Promise.all([
+    l.money(reward.prizeDenom, reward.prizeAmount * extra, true),
+    l.money(reward.prizeDenom, reward.prizeAmount),
+    l.token(reward.stakingDenom),
+  ]);
   return {
     ...rewardIdParts(
       'rewards',
       'Extend staking reward',
-      `Reward ${idText(msg.rewardId)}`,
-      `by ${days}`,
+      total,
+      `reward ${idText(msg.rewardId)} by ${days}, for ${staked.symbol} stakers`,
       msg.rewardId,
       [
+        ['Prize per day', perDay],
         ['Extra days', days],
-        ['Cost', `The reward's daily prize × ${days}`],
+        ['You pay', total],
       ],
     ),
-    level: toUint(msg.duration) === null ? 'unknown' : 'normal',
+    level: extra > 0n ? 'normal' : 'unknown',
+    spent: total,
   };
 }
 
-function distributeStakingRewardsParts(msg: MsgDistributeStakingRewards): Parts {
+async function distributeStakingRewardsParts(
+  l: Lookups,
+  msg: MsgDistributeStakingRewards,
+): Promise<Parts> {
+  const sub = `reward ${idText(msg.rewardId)}`;
+  const reward = await l.stakingReward(msg.rewardId);
+  if (!reward) {
+    return {
+      ...rewardIdParts(
+        'rewards',
+        'Top up staking reward',
+        baseUnits(msg.amount),
+        sub,
+        msg.rewardId,
+        [['You pay', `${baseUnits(msg.amount)} of a token the wallet cannot read`]],
+      ),
+      level: 'dangerous',
+      danger: costDanger(`You pay ${baseUnits(msg.amount)} of the reward's prize token.`),
+      pays: COST_LINE_UNREAD,
+    };
+  }
+  const amount = await l.money(reward.prizeDenom, msg.amount, true);
   return {
-    ...rewardIdParts(
-      'rewards',
-      'Top up staking reward',
-      baseUnits(msg.amount),
-      `reward ${idText(msg.rewardId)}`,
-      msg.rewardId,
-      [['Amount', `${baseUnits(msg.amount)}, in the reward's prize token`]],
-    ),
+    ...rewardIdParts('rewards', 'Top up staking reward', amount, sub, msg.rewardId, [
+      ['You pay', amount],
+    ]),
     level: toUint(msg.amount) === null ? 'unknown' : 'normal',
+    spent: amount,
   };
 }
 
@@ -1377,23 +1990,31 @@ async function createTradingRewardParts(l: Lookups, msg: MsgCreateTradingReward)
   const total = product(msg.prizeAmount, msg.slots);
   const [perSlot, totalText] = await Promise.all([
     l.money(msg.prizeDenom, msg.prizeAmount),
-    total === null ? Promise.resolve(null) : l.money(msg.prizeDenom, total),
+    total === null ? Promise.resolve(null) : l.money(msg.prizeDenom, total, true),
   ]);
   const days = daysText(msg.duration);
-  return {
-    level: total !== null && toUint(msg.duration) !== null ? 'normal' : 'unknown',
-    icon: 'rewards',
-    title: 'Create trading reward',
-    hero: totalText ?? perSlot,
-    sub: `on ${pair} for ${days}`,
-    rows: [
-      market ? ['Market', pair] : ['Market', pair, 'mono'],
-      ['Prize per winner', perSlot],
-      ['Winners', safeText(msg.slots, 40)],
-      ['Duration', days],
-      ['You pay', `${totalText ?? 'Prize per winner × winners'} + the chain's creation fee`],
-    ],
-  };
+  const fee = await l.rewardsFee('createTradingRewardFee');
+  return totalKnown(
+    {
+      level: toUint(msg.duration) !== null ? 'normal' : 'unknown',
+      icon: 'rewards',
+      title: 'Create trading reward',
+      ...spentOf(totalText),
+      hero: totalText ?? `Reward on ${pair}`,
+      sub: `on ${pair} for ${days}`,
+      rows: [
+        market ? ['Market', pair] : ['Market', pair, 'mono'],
+        ['Prize per winner', perSlot],
+        ['Winners', safeText(msg.slots, 40)],
+        ['Duration', days],
+        ['You pay', totalText ?? COST_UNREAD],
+        ['Creation fee', fee],
+      ],
+      ...paysOf(charges(null, [feeCharge(fee, 'creation fee')])),
+    },
+    totalText,
+    'the prize per winner × the winners',
+  );
 }
 
 // ---- rewards: holder (denom) rewards ----
@@ -1410,55 +2031,120 @@ async function holderParts(
 }
 
 async function joinDenomRewardParts(l: Lookups, msg: MsgJoinDenomReward): Promise<Parts> {
-  const amount = await l.money(msg.denom, msg.amount);
-  return {
-    level: toUint(msg.amount) === null ? 'unknown' : 'normal',
-    icon: 'stake',
-    title: 'Lock',
-    hero: amount,
-    sub: 'for holder rewards',
-    rows: [['Amount', amount]],
-  };
+  // How long the stake stays locked after leaving is the holder reward's, not the message's.
+  const [amount, reward] = await Promise.all([
+    l.money(msg.denom, msg.amount, true),
+    l.denomReward(msg.denom),
+  ]);
+  const base = { icon: 'stake' as const, title: 'Lock', hero: amount, sub: 'for holder rewards' };
+  if (!reward) {
+    return {
+      ...base,
+      level: 'dangerous',
+      rows: [
+        ['Amount', amount],
+        ['Lock after leaving', COST_UNREAD],
+      ],
+      danger: {
+        title: 'The wallet cannot read how long this stays locked',
+        text: `${amount} may stay locked for days after you leave the holder reward. Continue only if you know how long.`,
+      },
+      ...(msg.amount !== '' && toUint(msg.amount) === null ? { nested: [AMOUNT_UNREAD] } : {}),
+    };
+  }
+  const minStake = await l.money(msg.denom, reward.minStake);
+  return paying(
+    {
+      ...base,
+      level: 'normal',
+      rows: [
+        ['Amount', amount],
+        ['Lock after leaving', lockText(reward.lock)],
+        ['Minimum stake', minStake],
+      ],
+      spent: amount,
+    },
+    msg.amount,
+  );
 }
 
 async function createScheduleParts(l: Lookups, msg: MsgCreateDenomRewardSchedule): Promise<Parts> {
   const total = product(msg.dailyAmount, msg.duration);
-  const [holders, perDay, totalText] = await Promise.all([
+  const [holders, prize, perDay, totalText, fee, prizeFee] = await Promise.all([
     l.token(msg.denom),
+    l.token(msg.prizeDenom),
     l.money(msg.prizeDenom, msg.dailyAmount),
-    total === null ? Promise.resolve(null) : l.money(msg.prizeDenom, total),
+    total === null ? Promise.resolve(null) : l.money(msg.prizeDenom, total, true),
+    l.rewardsFee('addDenomRewardScheduleFee'),
+    l.rewardsFee('createDenomRewardPrizeFee', PRIZE_FEE),
   ]);
   const days = daysText(msg.duration);
-  return {
-    level: total === null ? 'unknown' : 'normal',
-    icon: 'rewards',
-    title: 'Schedule holder rewards',
-    hero: totalText ?? perDay,
-    sub: `${perDay} a day for ${days}, to ${holders.symbol} holders`,
-    rows: [
-      ['Holders of', holders.symbol],
-      ['Per day', perDay],
-      ['Duration', days],
-      ['You pay', `${totalText ?? 'Per day × duration'} + the chain's creation fee`],
-    ],
-  };
+  const newPrize = newPrizeRow(prize.symbol, prizeFee);
+  return totalKnown(
+    {
+      level: 'normal',
+      icon: 'rewards',
+      title: 'Schedule holder rewards',
+      ...spentOf(totalText),
+      hero: totalText ?? `Rewards for ${holders.symbol} holders`,
+      sub: `${perDay} a day for ${days}, to ${holders.symbol} holders`,
+      rows: [
+        ['Holders of', holders.symbol],
+        ['Per day', perDay],
+        ['Duration', days],
+        ['You pay', totalText ?? COST_UNREAD],
+        ['Creation fee', fee],
+        newPrize,
+      ],
+      ...paysOf(
+        charges(null, [feeCharge(fee, 'creation fee'), feeCharge(newPrize[1], 'new-prize fee')]),
+      ),
+    },
+    totalText,
+    'the amount per day × the duration',
+  );
+}
+
+/** The fee a holder reward charges the first time a token is paid out in it. */
+function newPrizeRow(symbol: string, fee: string): SummaryRow {
+  return ['New prize fee', fee === 'None' ? 'None' : `${fee}, if ${symbol} is new to this reward`];
 }
 
 async function updateScheduleParts(l: Lookups, msg: MsgUpdateDenomRewardSchedule): Promise<Parts> {
-  const holders = (await l.token(msg.denom)).symbol;
+  const [holders, schedule] = await Promise.all([
+    l.token(msg.denom).then((t) => t.symbol),
+    // Anyone can extend any schedule: the signer pays its daily amount for every extra day.
+    l.rewardSchedule(msg.denom, msg.scheduleId),
+  ]);
   const days = daysText(msg.duration);
+  const extra = toUint(msg.duration);
+  const base = { icon: 'rewards' as const, title: 'Extend holder rewards' };
+  const rows: SummaryRow[] = [
+    ['Holders of', holders],
+    ['Schedule', idText(msg.scheduleId), 'mono'],
+  ];
+  if (!schedule || extra === null) {
+    return {
+      ...base,
+      level: 'dangerous',
+      hero: `Schedule ${idText(msg.scheduleId)}`,
+      sub: `for ${holders} holders, by ${days}`,
+      rows: [...rows, ['Extra days', days], ['You pay', COST_UNREAD]],
+      danger: costDanger(`You pay the schedule's daily amount × ${days}.`),
+      pays: COST_LINE_UNREAD,
+    };
+  }
+  const [total, perDay] = await Promise.all([
+    l.money(schedule.prizeDenom, schedule.dailyAmount * extra, true),
+    l.money(schedule.prizeDenom, schedule.dailyAmount),
+  ]);
   return {
-    level: toUint(msg.duration) === null ? 'unknown' : 'normal',
-    icon: 'rewards',
-    title: 'Extend holder rewards',
-    hero: `Schedule ${idText(msg.scheduleId)}`,
-    sub: `for ${holders} holders, by ${days}`,
-    rows: [
-      ['Holders of', holders],
-      ['Schedule', idText(msg.scheduleId), 'mono'],
-      ['Extra days', days],
-      ['Cost', `The schedule's daily amount × ${days}`],
-    ],
+    ...base,
+    level: extra > 0n ? 'normal' : 'unknown',
+    hero: total,
+    sub: `schedule ${idText(msg.scheduleId)} for ${holders} holders, by ${days}`,
+    rows: [...rows, ['Per day', perDay], ['Extra days', days], ['You pay', total]],
+    spent: total,
   };
 }
 
@@ -1466,21 +2152,26 @@ async function distributeDenomRewardsParts(
   l: Lookups,
   msg: MsgDistributeDenomRewards,
 ): Promise<Parts> {
-  const [holders, amount] = await Promise.all([
+  const [holders, prize, amount, prizeFee] = await Promise.all([
     l.token(msg.denom),
-    l.money(msg.prizeDenom, msg.amount),
+    l.token(msg.prizeDenom),
+    l.money(msg.prizeDenom, msg.amount, true),
+    l.rewardsFee('createDenomRewardPrizeFee', PRIZE_FEE),
   ]);
-  return {
-    level: toUint(msg.amount) === null ? 'unknown' : 'normal',
-    icon: 'rewards',
-    title: 'Pay holder rewards',
-    hero: amount,
-    sub: `to ${holders.symbol} holders`,
-    rows: [
-      ['Holders of', holders.symbol],
-      ['Amount', amount],
-    ],
-  };
+  const newPrize = newPrizeRow(prize.symbol, prizeFee);
+  return paying(
+    {
+      level: 'normal',
+      icon: 'rewards',
+      title: 'Pay holder rewards',
+      hero: amount,
+      sub: `to ${holders.symbol} holders`,
+      rows: [['Holders of', holders.symbol], ['Amount', amount], newPrize],
+      spent: amount,
+      ...paysOf(charges(null, [feeCharge(newPrize[1], 'new-prize fee')])),
+    },
+    msg.amount,
+  );
 }
 
 // ---- tokenfactory ----
@@ -1491,9 +2182,10 @@ async function mintOrBurnParts(
   icon: MsgIcon,
   title: string,
   sub: string,
+  destroys: boolean,
 ): Promise<Parts> {
   const coins = parseCoinString(raw);
-  const amount = coins ? await l.coins(coins) : safeText(raw, 200);
+  const amount = coins ? await l.coins(coins, true) : safeText(raw, 200);
   return {
     level: coins ? 'normal' : 'unknown',
     icon,
@@ -1501,6 +2193,8 @@ async function mintOrBurnParts(
     hero: amount,
     sub,
     rows: [['Amount', amount]],
+    // A burn destroys coins of the account it runs from; a mint takes none.
+    ...spentOf(destroys && coins ? amount : null),
   };
 }
 
@@ -1722,6 +2416,7 @@ function electorateRows(e: StakeElectorate | undefined): SummaryRow[] {
 }
 
 async function createDaoParts(l: Lookups, msg: MsgCreateDao): Promise<Parts> {
+  const fee = await l.fee((await l.daoParams())?.daoCreationFee, "The chain's DAO creation fee");
   const name = safeText(msg.name, 60);
   const stake = msg.type === DaoType.DAO_TYPE_STAKE;
   const known = stake || msg.type === DaoType.DAO_TYPE_STATIC_LIST;
@@ -1747,8 +2442,9 @@ async function createDaoParts(l: Lookups, msg: MsgCreateDao): Promise<Parts> {
       admin,
       ...voters,
       ...(await daoConfigRows(l, msg.config)),
-      ['Creation fee', "The chain's DAO creation fee"],
+      ['Creation fee', fee],
     ],
+    ...paysOf(charges(null, [feeCharge(fee, 'creation fee')])),
   };
 }
 
@@ -1760,7 +2456,7 @@ async function daoWrapperParts(
   runsAs: string,
 ): Promise<{ rows: SummaryRow[]; unreadable: number; level: RiskLevel }> {
   // The DAO signs these, never the wallet: a nested exec is read for its own grantee.
-  const inner = await wrappedParts(l, msgs, depth, '');
+  const inner = (await wrappedParts(l, msgs, depth, '')).map(runByOther);
   const rows = wrappedRows(msgs, inner, () => ['Runs as', runsAs]);
   return {
     rows,
@@ -1784,6 +2480,57 @@ function unreadableNotice(count: number): DangerNotice {
   };
 }
 
+const PROPOSAL_COST_GOES: Record<DaoFundsDestination, string> = {
+  burn: 'burned',
+  treasury: "paid to the DAO's account",
+};
+
+const KEPT_DEPOSIT_GOES: Record<DaoFundsDestination, string> = {
+  burn: 'burned',
+  treasury: "kept in the DAO's account",
+};
+
+/**
+ * What a DAO charges for a proposal by `proposer`: its cost and its deposit, in full, as rows
+ * and as one charge line. The DAO can change both until the transaction runs: they are current.
+ */
+async function proposalCharges(
+  l: Lookups,
+  dao: DaoInfo,
+  proposer: string,
+): Promise<{ rows: SummaryRow[]; pays: string | undefined }> {
+  // A cost the DAO would pay into its own account is not charged.
+  const own = dao.costDestination === 'treasury' && sameAddress(proposer, dao.address);
+  const cost = own ? null : dao.proposalCost;
+  const deposit = dao.proposalDeposit;
+  const [costText, depositText] = await Promise.all([
+    cost ? l.money(cost.denom, cost.amount, true) : Promise.resolve(null),
+    deposit ? l.money(deposit.denom, deposit.amount, true) : Promise.resolve(null),
+  ]);
+  const kept = KEPT_DEPOSIT_GOES[dao.keptDepositDestination];
+  const back = {
+    always: 'given back when the proposal closes',
+    'only-passed': `given back only if the proposal passes, otherwise ${kept}`,
+    never: `never given back: it is ${kept}`,
+  }[dao.depositRefund];
+  const locks = depositText === null ? null : `a ${depositText} deposit`;
+  return {
+    rows: [
+      [
+        'Current proposal cost',
+        costText === null ? 'None' : `${costText}, ${PROPOSAL_COST_GOES[dao.costDestination]}`,
+      ],
+      ['Current proposal deposit', depositText === null ? 'None' : `${depositText}, ${back}`],
+    ],
+    pays:
+      costText === null
+        ? locks === null
+          ? undefined
+          : `Currently locks ${locks}`
+        : charges(costText, [locks], 'Currently costs'),
+  };
+}
+
 async function submitProposalParts(
   l: Lookups,
   msg: MsgSubmitProposal,
@@ -1791,19 +2538,42 @@ async function submitProposalParts(
 ): Promise<Parts> {
   const dao = daoText(msg.daoId);
   const count = msg.msgs.length;
+  // Asked first, so the messages inside never use up the lookups it needs.
+  const read = l.dao(msg.daoId);
   const { rows, unreadable, level } = await daoWrapperParts(
     l,
     msg.msgs,
     depth,
     `${dao}, if it passes`,
   );
+  const info = await read;
+  const charged = info
+    ? await proposalCharges(l, info, msg.proposer)
+    : {
+        rows: [
+          ['Current proposal cost', COST_UNREAD],
+          ['Current proposal deposit', COST_UNREAD],
+        ] satisfies SummaryRow[],
+        pays: COST_LINE_UNREAD,
+      };
   // The proposal is as risky as the riskiest message it would run, with one notice of its own:
   // the notices of the messages inside speak of the wallet's own address, not the DAO's.
-  const danger =
+  const inside =
     unreadable > 0 ? unreadableNotice(unreadable) : level === 'dangerous' ? CARE_NOTICE : null;
+  const notices = [
+    ...(info
+      ? []
+      : [
+          costDanger(
+            "Submitting pays the DAO's proposal cost and locks its deposit, as the DAO's rules set them.",
+          ),
+        ]),
+    ...(inside ? [inside] : []),
+  ];
+  const [danger, ...nested] = notices;
   const title = safeText(msg.title, 80);
   return {
-    level: unreadable > 0 ? 'dangerous' : level,
+    level: unreadable > 0 || !info ? 'dangerous' : level,
     icon: 'vote',
     title: 'DAO proposal',
     hero: title,
@@ -1813,11 +2583,13 @@ async function submitProposalParts(
       ['Title', title],
       ['Summary', safeText(msg.summary, 200)],
       ['Voting', msg.expedited ? 'Expedited' : 'Normal'],
-      // Set by the DAO's config, which the request does not carry.
-      ['You pay', "The DAO's proposal cost and deposit, if it has them"],
+      ...charged.rows,
       ...rows,
     ],
+    // What the signer pays to propose; the messages inside are the DAO's, if it passes.
+    ...paysOf(charged.pays),
     ...(danger ? { danger } : {}),
+    ...(nested.length > 0 ? { nested } : {}),
   };
 }
 
@@ -2075,7 +2847,7 @@ function guardianMsgParts(msg: AnyMsg): Parts | null {
 async function startRaffleParts(l: Lookups, msg: MsgStartRaffle): Promise<Parts> {
   const [token, pot, price] = await Promise.all([
     l.token(msg.denom),
-    l.money(msg.denom, msg.pot),
+    l.money(msg.denom, msg.pot, true),
     l.money(msg.denom, msg.ticketPrice),
   ]);
   const valid =
@@ -2086,6 +2858,7 @@ async function startRaffleParts(l: Lookups, msg: MsgStartRaffle): Promise<Parts>
     title: 'Start raffle',
     hero: `${token.symbol} raffle`,
     sub: `ticket price ${price}`,
+    ...paysOf(charges(pot, [])),
     rows: [
       ['Pot you add', pot],
       ['Ticket price', price],
@@ -2098,10 +2871,21 @@ async function startRaffleParts(l: Lookups, msg: MsgStartRaffle): Promise<Parts>
 
 // ---- cointrunk ----
 
-function addArticleParts(msg: MsgAddArticle): Parts {
+/** The fee of an article: nothing for an active publisher, the chain's article cost otherwise. */
+async function articleFee(l: Lookups, publisher: string): Promise<string | null> {
+  const [read, params] = await Promise.all([l.publisher(publisher), l.cointrunkParams()]);
+  if (!read) return null;
+  if (read.found?.active === true) return 'None: publishers pay no fee';
+  const cost = params?.anonArticleCost;
+  if (!cost) return null;
+  return cost.amount === 0n ? 'None' : l.money(cost.denom, cost.amount, true);
+}
+
+async function addArticleParts(l: Lookups, msg: MsgAddArticle): Promise<Parts> {
   const title = safeText(msg.title, 80);
+  const fee = await articleFee(l, msg.publisher);
   return {
-    level: 'normal',
+    level: fee === null ? 'dangerous' : 'normal',
     icon: 'article',
     title: 'Publish article',
     hero: title,
@@ -2110,18 +2894,30 @@ function addArticleParts(msg: MsgAddArticle): Parts {
       ['Title', safeText(msg.title, 200)],
       ['Link', safeText(msg.url, 200), 'mono'],
       ...(msg.picture ? ([['Picture', safeText(msg.picture, 200), 'mono']] as SummaryRow[]) : []),
+      ['You pay', fee ?? COST_UNREAD],
     ],
+    ...paysOf(
+      fee === null ? COST_LINE_UNREAD : fee.startsWith('None') ? undefined : charges(fee, []),
+    ),
+    ...(fee === null
+      ? {
+          danger: costDanger(
+            "An address that is not an active publisher pays the chain's article fee.",
+          ),
+        }
+      : {}),
   };
 }
 
 async function payRespectParts(l: Lookups, msg: MsgPayPublisherRespect): Promise<Parts> {
   const coins = parseCoinString(msg.amount);
-  const amount = coins ? await l.coins(coins) : safeText(msg.amount, 200);
+  const amount = coins ? await l.coins(coins, true) : safeText(msg.amount, 200);
   return {
     level: coins?.length === 1 ? 'normal' : 'unknown',
     icon: 'send',
     title: 'Pay respect',
     hero: amount,
+    ...spentOf(coins?.length === 1 ? amount : null),
     sub: `to ${l.who(msg.address)}`,
     rows: [
       ['Publisher', safeText(msg.address, 80), 'mono'],
@@ -2140,18 +2936,17 @@ const MAX_MULTISEND_RECIPIENTS = 1000;
 
 async function multiSendParts(l: Lookups, msg: MsgMultiSend): Promise<Parts> {
   const totals = new Map<string, bigint>();
-  let valid = msg.outputs.length > 0;
+  const amounts = msg.outputs.flatMap((out) => out.coins.map((c) => c.amount));
   for (const out of msg.outputs) {
     for (const c of out.coins) {
       const n = toUint(c.amount);
-      if (n === null) valid = false;
-      else totals.set(c.denom, (totals.get(c.denom) ?? 0n) + n);
+      if (n !== null) totals.set(c.denom, (totals.get(c.denom) ?? 0n) + n);
     }
   }
   const [only] = [...totals];
   const hero =
     totals.size === 1 && only
-      ? await l.money(only[0], only[1])
+      ? await l.money(only[0], only[1], true)
       : totals.size === 0
         ? 'No tokens'
         : `${String(totals.size)} tokens`;
@@ -2159,18 +2954,30 @@ async function multiSendParts(l: Lookups, msg: MsgMultiSend): Promise<Parts> {
   if (msg.outputs.length === 1 && single) {
     // One output reads like a send.
     const rows: SummaryRow[] = [['To', safeText(single.address, 80), 'mono']];
-    for (const coin of single.coins) rows.push(['Amount', await l.money(coin.denom, coin.amount)]);
-    return {
-      level: valid ? 'normal' : 'unknown',
-      icon: 'send',
-      title: 'Send',
-      hero,
-      sub: `to ${l.who(single.address)}`,
-      rows,
-    };
+    const coins: string[] = [];
+    for (const coin of single.coins) coins.push(await l.money(coin.denom, coin.amount, true));
+    for (const coin of coins) rows.push(['Amount', coin]);
+    return paying(
+      {
+        level: 'normal',
+        icon: 'send',
+        title: 'Send',
+        hero,
+        sub: `to ${l.who(single.address)}`,
+        rows,
+        // Several tokens do not fit the hero: the charge line lists them.
+        ...paysOf(coins.length > 1 ? charges(coins.join(', '), [], 'Sends') : undefined),
+        ...spentOf(coins.length === 1 ? hero : null),
+      },
+      ...amounts,
+    );
   }
   const rows: SummaryRow[] = [];
-  for (const [denom, amount] of totals) rows.push(['Total', await l.money(denom, amount)]);
+  const totalTexts: string[] = [];
+  for (const [denom, amount] of totals) totalTexts.push(await l.money(denom, amount, true));
+  for (const total of totalTexts) rows.push(['Total', total]);
+  // Several tokens do not fit the hero: the charge line lists them.
+  const sends = totals.size > 1 ? charges(totalTexts.join(', '), [], 'Sends') : undefined;
   for (const out of msg.outputs.slice(0, MAX_MULTISEND_RECIPIENTS)) {
     const name = l.ctx.addressBook(out.address);
     rows.push([name ? safeText(name, 40) : 'To', safeText(out.address, 80), 'mono']);
@@ -2184,47 +2991,60 @@ async function multiSendParts(l: Lookups, msg: MsgMultiSend): Promise<Parts> {
       `Showing ${group(String(MAX_MULTISEND_RECIPIENTS))} of ${group(String(count))} recipients`,
     ]);
   }
-  const level: RiskLevel = cut ? 'dangerous' : valid ? 'normal' : 'unknown';
-  return {
-    level,
-    icon: 'send',
-    title: 'Send',
-    hero,
-    sub: `to ${plural(BigInt(count), 'address', 'addresses')}`,
-    rows,
-    ...(cut
-      ? {
-          danger: {
-            title: 'Not every recipient is shown here',
-            text: `This sends to ${group(String(count))} addresses and only the first ${group(String(MAX_MULTISEND_RECIPIENTS))} are listed. The totals count all of them, but the other recipients are only in the raw message. Reject this request unless you expect them.`,
-          },
-        }
-      : {}),
-  };
+  const level: RiskLevel = cut ? 'dangerous' : count > 0 ? 'normal' : 'unknown';
+  return paying(
+    {
+      level,
+      icon: 'send',
+      title: 'Send',
+      hero,
+      sub: `to ${plural(BigInt(count), 'address', 'addresses')}`,
+      rows,
+      ...paysOf(sends),
+      ...spentOf(totals.size === 1 ? hero : null),
+      ...(cut
+        ? {
+            danger: {
+              title: 'Not every recipient is shown here',
+              text: `This sends to ${group(String(count))} addresses and only the first ${group(String(MAX_MULTISEND_RECIPIENTS))} are listed. The totals count all of them, but the other recipients are only in the raw message. Reject this request unless you expect them.`,
+            },
+          }
+        : {}),
+    },
+    ...amounts,
+  );
 }
 
-/** A coin field of a staking or IBC message, which may be absent. */
+/** A coin field of a staking or IBC message, which may be absent; the signer's own, in full. */
 async function coinText(l: Lookups, coin: Coin | undefined): Promise<string | null> {
   if (!coin || toUint(coin.amount) === null || coin.denom === '') return null;
-  return l.money(coin.denom, coin.amount);
+  return l.money(coin.denom, coin.amount, true);
 }
 
+/** The amount of a coin field, empty when the field is absent. */
+const coinAmount = (coin: Coin | undefined): string => coin?.amount ?? '';
+
+/** `pays`: the amount leaves the signer's spendable balance, as a delegation's does. */
 async function stakingParts(
   l: Lookups,
   title: string,
   coin: Coin | undefined,
   sub: string,
   rows: SummaryRow[],
+  pays = false,
 ): Promise<Parts> {
   const amount = await coinText(l, coin);
-  return {
+  const parts: Parts = {
     level: amount === null ? 'unknown' : 'normal',
     icon: 'stake',
     title,
     hero: amount ?? 'Unreadable amount',
     sub,
     rows: [...rows, ['Amount', amount ?? 'Unreadable amount']],
+    // Staked, unstaked or moved: an amount a list of several messages must not leave out.
+    ...spentOf(amount),
   };
+  return pays ? paying(parts, coinAmount(coin)) : parts;
 }
 
 function setWithdrawAddressParts(l: Lookups, msg: MsgSetWithdrawAddress): Parts {
@@ -2260,10 +3080,13 @@ function withdrawRewardParts(l: Lookups, msg: MsgWithdrawDelegatorReward): Parts
   };
 }
 
-/** Coins as text; `null` when one has no denom or an amount that is not a plain integer. */
+/**
+ * Coins the signer gives, in full; `null` when one has no denom or an amount that is not a plain
+ * integer.
+ */
 async function coinsText(l: Lookups, coins: Coin[]): Promise<string | null> {
   if (coins.some((c) => c.denom === '' || toUint(c.amount) === null)) return null;
-  return coins.length === 0 ? 'No tokens' : l.coins(coins);
+  return coins.length === 0 ? 'No tokens' : l.coins(coins, true);
 }
 
 /** Unix seconds as a date, `Unknown` when no date can hold them. */
@@ -2297,6 +3120,7 @@ async function vestingParts(
     icon: 'send',
     title,
     hero: amount,
+    spent: amount,
     sub: `to ${who}`,
     rows: [['To', safeText(to, 80), 'mono'], ['Amount', amount], ...rows],
     danger: {
@@ -2338,14 +3162,18 @@ async function givingParts(
   rows: SummaryRow[],
 ): Promise<Parts> {
   const amount = await coinsText(l, coins);
-  return {
-    level: amount === null ? 'unknown' : 'normal',
-    icon,
-    title,
-    hero: amount ?? 'Unreadable amount',
-    sub,
-    rows: [...rows, ['Amount', amount ?? 'Unreadable amount']],
-  };
+  return paying(
+    {
+      level: amount === null ? 'unknown' : 'normal',
+      icon,
+      title,
+      hero: amount ?? 'Unreadable amount',
+      sub,
+      rows: [...rows, ['Amount', amount ?? 'Unreadable amount']],
+      ...spentOf(amount),
+    },
+    ...coins.map((c) => c.amount),
+  );
 }
 
 /** Where an IBC transfer's memo sends the coins after the receiving chain. */
@@ -2492,6 +3320,10 @@ function readDestination(memo: string): Destination {
 
 async function transferParts(l: Lookups, msg: MsgTransfer): Promise<Parts> {
   const amount = await coinText(l, msg.token);
+  return paying({ ...transferTo(l, msg, amount), ...spentOf(amount) }, coinAmount(msg.token));
+}
+
+function transferTo(l: Lookups, msg: MsgTransfer, amount: string | null): Parts {
   const channel = safeText(msg.sourceChannel, 40);
   const destination = memoDestination(msg.memo);
   const rows: SummaryRow[] = [];
@@ -2595,7 +3427,7 @@ async function partsOf(l: Lookups, msg: AnyMsg, depth = 0, me?: string): Promise
       case MsgCreateLiquidityPool.typeUrl:
         return await createPoolParts(l, MsgCreateLiquidityPool.decode(msg.value));
       case rewards.MsgJoinStaking.typeUrl:
-        return joinStakingParts(rewards.MsgJoinStaking.decode(msg.value));
+        return await joinStakingParts(l, rewards.MsgJoinStaking.decode(msg.value));
       case rewards.MsgExitStaking.typeUrl: {
         const { rewardId } = rewards.MsgExitStaking.decode(msg.value);
         return rewardIdParts(
@@ -2619,7 +3451,7 @@ async function partsOf(l: Lookups, msg: AnyMsg, depth = 0, me?: string): Promise
       case rewards.MsgCreateStakingReward.typeUrl:
         return await createStakingRewardParts(l, rewards.MsgCreateStakingReward.decode(msg.value));
       case rewards.MsgUpdateStakingReward.typeUrl:
-        return updateStakingRewardParts(rewards.MsgUpdateStakingReward.decode(msg.value));
+        return await updateStakingRewardParts(l, rewards.MsgUpdateStakingReward.decode(msg.value));
       case rewards.MsgDeleteStakingReward.typeUrl: {
         const { rewardId } = rewards.MsgDeleteStakingReward.decode(msg.value);
         return rewardIdParts(
@@ -2631,7 +3463,10 @@ async function partsOf(l: Lookups, msg: AnyMsg, depth = 0, me?: string): Promise
         );
       }
       case rewards.MsgDistributeStakingRewards.typeUrl:
-        return distributeStakingRewardsParts(rewards.MsgDistributeStakingRewards.decode(msg.value));
+        return await distributeStakingRewardsParts(
+          l,
+          rewards.MsgDistributeStakingRewards.decode(msg.value),
+        );
       case rewards.MsgCreateTradingReward.typeUrl:
         return await createTradingRewardParts(l, rewards.MsgCreateTradingReward.decode(msg.value));
       case rewards.MsgActivateTradingReward.typeUrl: {
@@ -2646,13 +3481,19 @@ async function partsOf(l: Lookups, msg: AnyMsg, depth = 0, me?: string): Promise
       }
       case rewards.MsgCreateDenomReward.typeUrl: {
         const { denom } = rewards.MsgCreateDenomReward.decode(msg.value);
-        return await holderParts(
+        const parts = await holderParts(
           l,
           'rewards',
           'Create holder reward',
           denom,
           'rewards for holders who lock it',
         );
+        const fee = await l.rewardsFee('createDenomRewardFee');
+        return {
+          ...parts,
+          rows: [...parts.rows, ['Creation fee', fee]],
+          ...paysOf(charges(null, [feeCharge(fee, 'creation fee')])),
+        };
       }
       case rewards.MsgJoinDenomReward.typeUrl:
         return await joinDenomRewardParts(l, rewards.MsgJoinDenomReward.decode(msg.value));
@@ -2681,13 +3522,15 @@ async function partsOf(l: Lookups, msg: AnyMsg, depth = 0, me?: string): Promise
         );
       case factory.MsgCreateDenom.typeUrl: {
         const subdenom = safeText(factory.MsgCreateDenom.decode(msg.value).subdenom, 60);
+        const fee = await l.creationFee('token');
         return {
           level: 'normal',
           icon: 'create',
           title: 'Create token',
           hero: subdenom,
           sub: 'you become its admin',
-          rows: [['Subdenom', subdenom, 'mono'], await l.creationFee('token')],
+          rows: [['Subdenom', subdenom, 'mono'], fee],
+          ...paysOf(charges(null, [feeCharge(fee[1], 'creation fee')])),
         };
       }
       case factory.MsgMint.typeUrl:
@@ -2697,6 +3540,7 @@ async function partsOf(l: Lookups, msg: AnyMsg, depth = 0, me?: string): Promise
           'create',
           'Mint',
           'new tokens, as token admin',
+          false,
         );
       case factory.MsgBurn.typeUrl:
         return await mintOrBurnParts(
@@ -2705,6 +3549,7 @@ async function partsOf(l: Lookups, msg: AnyMsg, depth = 0, me?: string): Promise
           'burn',
           'Burn',
           'as token admin',
+          true,
         );
       case factory.MsgChangeAdmin.typeUrl:
         return await changeAdminParts(l, factory.MsgChangeAdmin.decode(msg.value));
@@ -2782,16 +3627,21 @@ async function partsOf(l: Lookups, msg: AnyMsg, depth = 0, me?: string): Promise
         return await holderParts(l, 'burn', 'Move locked IBC coins', denom, 'to the burner');
       }
       case MsgAddArticle.typeUrl:
-        return addArticleParts(MsgAddArticle.decode(msg.value));
+        return await addArticleParts(l, MsgAddArticle.decode(msg.value));
       case MsgPayPublisherRespect.typeUrl:
         return await payRespectParts(l, MsgPayPublisherRespect.decode(msg.value));
       case MsgMultiSend.typeUrl:
         return await multiSendParts(l, MsgMultiSend.decode(msg.value));
       case MsgDelegate.typeUrl: {
         const m = MsgDelegate.decode(msg.value);
-        return await stakingParts(l, 'Delegate', m.amount, `to ${l.who(m.validatorAddress)}`, [
-          ['Validator', safeText(m.validatorAddress, 80), 'mono'],
-        ]);
+        return await stakingParts(
+          l,
+          'Delegate',
+          m.amount,
+          `to ${l.who(m.validatorAddress)}`,
+          [['Validator', safeText(m.validatorAddress, 80), 'mono']],
+          true,
+        );
       }
       case MsgUndelegate.typeUrl: {
         const m = MsgUndelegate.decode(msg.value);
@@ -2925,6 +3775,7 @@ export async function summarise(
     rows: p.rows,
     danger: p.danger ?? null,
     unreadable: p.unreadable === true,
+    ...paysOf(p.pays),
   }));
   const level = riskiest(parts.map((p) => p.level));
   const memo = memoText(options.memo ?? '');
@@ -2960,6 +3811,38 @@ export async function summarise(
     dangers,
     memo,
   };
+}
+
+/**
+ * A fingerprint of everything a summary shows. The review hands it back with the user's answer,
+ * so a request is signed only while its summary still reads as it did on screen: a cost read
+ * again from the node that came out different sends it back to the review.
+ */
+export function summaryKey(s: TxSummary): string {
+  const notice = (d: DangerNotice | null) => (d ? [d.title, d.text] : null);
+  const shown = [
+    s.level,
+    s.title,
+    s.hero,
+    s.sub,
+    s.rows,
+    s.memo,
+    s.dangers.map(notice),
+    s.messages.map((m) => [
+      m.typeUrl,
+      m.level,
+      m.icon,
+      m.title,
+      m.line,
+      m.hero,
+      m.sub,
+      m.rows,
+      notice(m.danger),
+      m.unreadable,
+      m.pays ?? null,
+    ]),
+  ];
+  return bytesToHex(sha256(utf8ToBytes(JSON.stringify(shown))));
 }
 
 /** Every string of a JSON value made safe to show. */

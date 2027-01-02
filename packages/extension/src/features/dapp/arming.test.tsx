@@ -62,6 +62,7 @@ const SIGN: Extract<RequestView, { status: 'sign' }> = {
     dangers: [],
     memo: '',
   },
+  reviewKey: 'key-s1',
   rawJson: '[{"typeUrl":"/cosmos.bank.v1beta1.MsgSend"}]',
   messageJson: ['{"typeUrl":"/cosmos.bank.v1beta1.MsgSend"}'],
   locked: false,
@@ -227,6 +228,31 @@ describe('the answer buttons of the request window', () => {
     await settle();
     expect(t.answers()).toHaveLength(1);
     expect(t.answers()[0]?.[1]).toMatchObject({ approve: false });
+  });
+
+  it('starts the delay again when the summary on screen changes', async () => {
+    const changed = { ...SIGN, reviewKey: 'key-s2' };
+    const views: RequestView[] = [SIGN, changed];
+    const t = rig({
+      ...base,
+      'dapp.current': () => ok(views.shift() ?? changed),
+      'dapp.answer': () => fail('summary-changed', 'What this request costs changed.'),
+    });
+    await settle();
+    await t.arm();
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await settle();
+    expect(t.answers()).toHaveLength(1);
+    // The same request with another summary: a click right away is dropped.
+    expect(button(t.host, 'Approve')?.disabled).toBe(true);
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    expect(t.answers()).toHaveLength(1);
+    await t.arm();
+    await settle();
+    expect(button(t.host, 'Approve')?.disabled).toBe(false);
   });
 
   it('starts the delay again when the window comes back to the front', async () => {

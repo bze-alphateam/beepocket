@@ -26,10 +26,11 @@ export interface Armed {
 
 /**
  * Approve and Connect respond only `ARM_MS` after the screen shows (each request instance gets
- * its own screen) and after every return of the window to the front. A click whose press began
- * before that, or that lands before the next render, is dropped.
+ * its own screen), after every return of the window to the front and whenever `restart`
+ * changes, such as a summary that reads differently on the same screen. A click whose press
+ * began before that, or that lands before the next render, is dropped.
  */
-export function useArmed(): Armed {
+export function useArmed(restart?: string): Armed {
   const { arming } = useHomeEnv();
   const [armed, setArmed] = useState(false);
   // Read at event time: the click that brings the window back comes before any render.
@@ -55,7 +56,7 @@ export function useArmed(): Armed {
       off();
       cancel();
     };
-  }, [arming]);
+  }, [arming, restart]);
 
   const guard: ArmGuard = {
     onPointerDownCapture: (e) => {

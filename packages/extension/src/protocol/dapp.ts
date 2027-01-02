@@ -86,6 +86,8 @@ export interface DappProtocol {
       fee?: ReviewedFee;
       /** The user ticked "I set this up myself and trust this address" (dangerous requests). */
       trusted?: boolean;
+      /** The `reviewKey` of the sign screen the user approved. */
+      reviewKey?: string;
     };
     res: AnswerResult;
   };

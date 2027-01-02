@@ -125,6 +125,7 @@ function Hero({ message: m, json }: { message: MsgSummary; json: string | undefi
           <span class="bp-sign-kind">{m.title}</span>
           <h2 class="bp-sign-big">{m.hero}</h2>
           {m.sub !== '' && <p class="bp-sign-sub">{m.sub}</p>}
+          {m.pays !== undefined && <p class="bp-sign-sub bp-sign-pays">{m.pays}</p>}
           {m.level === 'unknown' && (
             <p class="bp-sign-note bp-sign-note-warn" role="note">
               {t('dapp.sign.unchecked')}
@@ -162,6 +163,7 @@ function MessageRow(props: { message: MsgSummary; json: string | undefined; onOp
         <span class="bp-sign-row-text">
           <strong>{m.title}</strong>
           <span>{line}</span>
+          {!unreadable(m) && m.pays !== undefined && <span class="bp-sign-pays">{m.pays}</span>}
         </span>
         <Icon name="chevron-right" size={14} strokeWidth={2.2} />
       </button>
@@ -296,10 +298,15 @@ export function SignScreen({ view, done, hold, queue }: SignScreenProps) {
   const [prefill, setPrefill] = useState<string | undefined>(undefined);
   // `null`: closed; `'all'`: the whole request; a number: that message.
   const [details, setDetails] = useState<number | 'all' | null>(null);
-  const [trusted, setTrusted] = useState(false);
+  // The tick holds for the summary it was given on: one that changed needs it again.
+  const [trustedKey, setTrustedKey] = useState<string | null>(null);
+  const trusted = trustedKey === view.reviewKey;
+  const setTrusted = (on: boolean) => {
+    setTrustedKey(on ? view.reviewKey : null);
+  };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { armed, guard } = useArmed();
+  const { armed, guard } = useArmed(view.reviewKey);
 
   // A fee token the signer can no longer pay with falls back to the worker's pick.
   const base = view.options.find((o) => feeKey(o) === picked) ?? view.fee;
@@ -343,6 +350,7 @@ export function SignScreen({ view, done, hold, queue }: SignScreenProps) {
           }
         : {}),
       ...(approve && mustTrust ? { trusted: true } : {}),
+      ...(approve ? { reviewKey: view.reviewKey } : {}),
     });
     // Whatever comes next, the screen stays inert until the worker's next view is on screen.
     if (res.ok) {
@@ -357,6 +365,9 @@ export function SignScreen({ view, done, hold, queue }: SignScreenProps) {
       await done();
     } else if (res.error.code === SendErrorCodes.reviewChanged) {
       setError(t('dapp.sign.changed'));
+      await done();
+    } else if (res.error.code === SendErrorCodes.summaryChanged) {
+      setError(t('dapp.sign.summaryChanged'));
       await done();
     } else if (res.error.code === WalletErrorCodes.needsPassword) {
       await done();

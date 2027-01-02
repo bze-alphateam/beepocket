@@ -30,6 +30,15 @@ export interface ChainEnv {
     | 'marketOrder'
     | 'tradebinParams'
     | 'tokenFactoryParams'
+    | 'stakingReward'
+    | 'rewardSchedule'
+    | 'raffle'
+    | 'publisher'
+    | 'rewardsParams'
+    | 'cointrunkParams'
+    | 'dao'
+    | 'daoParams'
+    | 'denomReward'
   >;
   fees: Pick<FeeEstimator, 'estimate' | 'feeData'>;
   tokens: { resolve(denom: string): Promise<TokenInfo> };

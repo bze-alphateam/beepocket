@@ -42,7 +42,14 @@ import { DocumentLog } from './documents';
 import { registerDappHandlers } from './handlers';
 import type { ChainEnv } from './handlers/env';
 import { DappRegistry, type UserAnswer } from './registry';
-import { execMsg, grantMsg, nothingMsg, sendGrantMsg, vestingMsg } from './test-support';
+import {
+  execMsg,
+  grantMsg,
+  joinRaffleMsg,
+  nothingMsg,
+  sendGrantMsg,
+  vestingMsg,
+} from './test-support';
 import { MAX_PER_ORIGIN, MAX_PREPARING, RequestStore } from './requests';
 import { Cancellations } from './cancellations';
 import { DappService } from './service';
@@ -92,6 +99,8 @@ interface Node {
   balances: Map<string, bigint>;
   feeData: FeeData;
   broadcast: Mock<ChainClient['broadcast']>;
+  /** The running raffle of a denom; none is read unless the test says so. */
+  raffle: ChainClient['raffle'];
   /** When set, requests reach the node through this transport instead of the canned answers. */
   transport: HttpTransport | null;
 }
@@ -160,6 +169,7 @@ async function rig(options: { local?: FakeArea } = {}) {
     balances: new Map([['ubze', 100_000_000n]]),
     feeData: FEE_DATA,
     broadcast: vi.fn<ChainClient['broadcast']>(() => Promise.resolve({ txHash: HASH })),
+    raffle: () => Promise.reject(new Error('not read')),
     transport: null,
   };
   const env: ChainEnv = {
@@ -177,6 +187,15 @@ async function rig(options: { local?: FakeArea } = {}) {
       marketOrder: () => Promise.resolve(null),
       tradebinParams: () => Promise.reject(new Error('not read')),
       tokenFactoryParams: () => Promise.reject(new Error('not read')),
+      stakingReward: () => Promise.reject(new Error('not read')),
+      rewardSchedule: () => Promise.reject(new Error('not read')),
+      raffle: (denom) => node.raffle(denom),
+      publisher: () => Promise.reject(new Error('not read')),
+      rewardsParams: () => Promise.reject(new Error('not read')),
+      cointrunkParams: () => Promise.reject(new Error('not read')),
+      dao: () => Promise.reject(new Error('not read')),
+      daoParams: () => Promise.reject(new Error('not read')),
+      denomReward: () => Promise.reject(new Error('not read')),
     },
     fees: {
       estimate: (params) => {
@@ -385,6 +404,19 @@ const feeFor = (view: { fee: { denom: string; amount: string; gasLimit: string }
   gasLimit: view.fee.gasLimit,
 });
 
+/** What the window sends back on Approve: the fee and the key of the summary it showed. */
+const reviewed = (view: {
+  fee: { denom: string; amount: string; gasLimit: string };
+  reviewKey: string;
+}) => ({ fee: feeFor(view), reviewKey: view.reviewKey });
+
+/** An approval of the summary on `view` with a fee of the test's own. */
+const approving = (view: { reviewKey: string }, fee: NonNullable<UserAnswer['fee']>) => ({
+  approve: true,
+  reviewKey: view.reviewKey,
+  fee,
+});
+
 async function review(t: Rig, options?: DocOptions) {
   const doc = request(options);
   const a = await t.ask('signDirect', doc.params);
@@ -572,7 +604,7 @@ describe('signDirect review and approval', () => {
     await t.connect();
     const r = await review(t);
     expect(r.view.siteFee).toBeUndefined();
-    const res = await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    const res = await t.answer(r.id, { approve: true, ...reviewed(r.view) });
     expect(res.ok).toBe(true);
     const { signed, signature } = t.signedOf(r.id);
     expect(bytesFromWire(signed.bodyBytes)).toEqual(r.bodyBytes);
@@ -608,11 +640,13 @@ describe('signDirect review and approval', () => {
     expect(
       await t.answer(r.id, {
         approve: true,
+        reviewKey: r.view.reviewKey,
         fee: { denom: 'uother', amount: '500', gasLimit: r.view.fee.gasLimit },
       }),
     ).toMatchObject({ ok: false, error: { code: 'review-changed' } });
     await t.answer(r.id, {
       approve: true,
+      reviewKey: r.view.reviewKey,
       fee: { denom: 'uother', amount: '500', gasLimit: '300000' },
     });
     const { signed } = t.signedOf(r.id);
@@ -627,6 +661,7 @@ describe('signDirect review and approval', () => {
     const r = await review(t);
     const res = await t.answer(r.id, {
       approve: true,
+      reviewKey: r.view.reviewKey,
       fee: { denom: 'ubze', amount: '1', gasLimit: r.view.fee.gasLimit },
     });
     expect(res).toMatchObject({ ok: false, error: { code: 'review-changed' } });
@@ -642,10 +677,61 @@ describe('signDirect review and approval', () => {
     expect(
       await t.answer(r.id, {
         approve: true,
+        reviewKey: r.view.reviewKey,
         fee: { denom: 'unope', amount: '1', gasLimit: r.view.fee.gasLimit },
       }),
     ).toMatchObject({ ok: false });
     expect(t.answerOf(r.id)).toBeUndefined();
+  });
+
+  it('signs nothing when a cost read again on Approve is not the one reviewed', async () => {
+    const t = await rig();
+    await t.connect();
+    t.node.raffle = () => Promise.resolve({ denom: 'ubze', ticketPrice: 1_000_000n });
+    const r = await review(t, { messages: [joinRaffleMsg(MAIN.address, 'ubze', 3)] });
+    expect(r.view.summary.hero).toBe('3.00 BZE');
+    // The ticket price went up between the review and the approval.
+    t.node.raffle = () => Promise.resolve({ denom: 'ubze', ticketPrice: 5_000_000n });
+    const res = await t.answer(r.id, { approve: true, ...reviewed(r.view) });
+    expect(res).toMatchObject({ ok: false, error: { code: 'summary-changed' } });
+    expect(t.answerOf(r.id)).toBeUndefined();
+    // The request waits with the new cost; approving that one signs.
+    const again = await t.dapp.current();
+    if (again.status !== 'sign') throw new Error(`expected the sign screen, got ${again.status}`);
+    expect(again.summary.hero).toBe('15.00 BZE');
+    expect((await t.answer(r.id, { approve: true, ...reviewed(again) })).ok).toBe(true);
+    expect(t.signedOf(r.id).signature.signature).toBeDefined();
+  });
+
+  it('signs nothing when the cost cannot be read again on Approve', async () => {
+    const t = await rig();
+    await t.connect();
+    t.node.raffle = () => Promise.resolve({ denom: 'ubze', ticketPrice: 1_000_000n });
+    const r = await review(t, { messages: [joinRaffleMsg(MAIN.address, 'ubze', 3)] });
+    expect(r.view.summary.level).toBe('normal');
+    t.node.raffle = () => Promise.reject(new Error('node down'));
+    const res = await t.answer(r.id, { approve: true, ...reviewed(r.view) });
+    expect(res).toMatchObject({ ok: false, error: { code: 'summary-changed' } });
+    expect(t.answerOf(r.id)).toBeUndefined();
+    expect(await t.dapp.current()).toMatchObject({
+      status: 'sign',
+      summary: { level: 'dangerous', hero: '3 tickets' },
+    });
+  });
+
+  it('refuses an approval that names no reviewed summary, or another one', async () => {
+    const t = await rig();
+    await t.connect();
+    const r = await review(t);
+    expect(await t.answer(r.id, { approve: true, fee: feeFor(r.view) })).toMatchObject({
+      ok: false,
+      error: { code: 'summary-changed' },
+    });
+    expect(
+      await t.answer(r.id, { approve: true, fee: feeFor(r.view), reviewKey: 'f'.repeat(64) }),
+    ).toMatchObject({ ok: false, error: { code: 'summary-changed' } });
+    expect(t.answerOf(r.id)).toBeUndefined();
+    expect((await t.dapp.current()).status).toBe('sign');
   });
 
   it('answers rejected on Reject', async () => {
@@ -661,7 +747,7 @@ describe('signDirect review and approval', () => {
     await t.connect();
     const r = await review(t);
     t.alarms.length = 0;
-    await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    await t.answer(r.id, { approve: true, ...reviewed(r.view) });
     expect(t.alarms).toEqual(expect.arrayContaining([WEAK_LOCK_ALARM, FULL_LOCK_ALARM]));
   });
 
@@ -671,7 +757,7 @@ describe('signDirect review and approval', () => {
     const r = await review(t, { messages: [nothingMsg()] });
     expect(r.view.summary.level).toBe('unknown');
     expect(r.view.messageJson[0]).toContain('/test.v1.MsgNothing');
-    const res = await t.answer(r.id, { approve: true, fee: feeFor(r.view), trusted: true });
+    const res = await t.answer(r.id, { approve: true, ...reviewed(r.view), trusted: true });
     expect(res.ok).toBe(true);
     expect(t.signedOf(r.id)).toBeDefined();
   });
@@ -680,7 +766,7 @@ describe('signDirect review and approval', () => {
     const t = await rig();
     await t.connect();
     const r = await review(t, { messages: [nothingMsg()] });
-    const res = await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    const res = await t.answer(r.id, { approve: true, ...reviewed(r.view) });
     expect(res.ok).toBe(true);
     expect(t.answerOf(r.id)).toMatchObject({ error: { code: 'invalid-request' } });
     expect(t.signedOf(r.id)).toBeUndefined();
@@ -696,7 +782,7 @@ describe('signDirect review and approval', () => {
     });
     const r = await review(t, { messages: [send, nothingMsg()] });
     expect(r.view.summary.level).toBe('unknown');
-    const res = await t.answer(r.id, { approve: true, fee: feeFor(r.view), trusted: false });
+    const res = await t.answer(r.id, { approve: true, ...reviewed(r.view), trusted: false });
     expect(res.ok).toBe(true);
     expect(t.answerOf(r.id)).toMatchObject({ error: { code: 'invalid-request' } });
     expect(t.signedOf(r.id)).toBeUndefined();
@@ -707,7 +793,7 @@ describe('signDirect review and approval', () => {
     await t.connect();
     const r = await review(t, { messages: [execMsg(MAIN.address, nothingMsg())] });
     expect(r.view.summary.level).toBe('dangerous');
-    const res = await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    const res = await t.answer(r.id, { approve: true, ...reviewed(r.view) });
     expect(res.ok).toBe(true);
     expect(t.answerOf(r.id)).toMatchObject({ error: { code: 'invalid-request' } });
     expect(t.signedOf(r.id)).toBeUndefined();
@@ -719,7 +805,7 @@ describe('signDirect review and approval', () => {
     const r = await review(t, {
       messages: [vestingMsg(MAIN.address, OTHER.address, '1000000000000')],
     });
-    const res = await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    const res = await t.answer(r.id, { approve: true, ...reviewed(r.view) });
     expect(res.ok).toBe(true);
     expect(t.answerOf(r.id)).toMatchObject({ error: { code: 'invalid-request' } });
     expect(t.signedOf(r.id)).toBeUndefined();
@@ -733,7 +819,7 @@ describe('signDirect review and approval', () => {
     });
     expect(r.view.summary.level).toBe('dangerous');
     expect(r.view.summary.messages[0]?.danger).not.toBeNull();
-    const res = await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    const res = await t.answer(r.id, { approve: true, ...reviewed(r.view) });
     expect(res.ok).toBe(true);
     expect(t.answerOf(r.id)).toMatchObject({ error: { code: 'invalid-request' } });
     expect(t.signedOf(r.id)).toBeUndefined();
@@ -745,7 +831,7 @@ describe('signDirect review and approval', () => {
     const r = await review(t, {
       messages: [grantMsg(MAIN.address, OTHER.address, '/cosmos.bank.v1beta1.MsgSend')],
     });
-    const res = await t.answer(r.id, { approve: true, fee: feeFor(r.view), trusted: true });
+    const res = await t.answer(r.id, { approve: true, ...reviewed(r.view), trusted: true });
     expect(res.ok).toBe(true);
     expect(t.signedOf(r.id)).toBeDefined();
   });
@@ -764,7 +850,7 @@ describe('signDirect review and approval', () => {
     expect(r.view.summary.level).toBe('dangerous');
     expect(r.view.summary.messages.map((m) => m.level)).toEqual(['normal', 'dangerous']);
     expect(r.view.messageJson).toHaveLength(2);
-    const res = await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    const res = await t.answer(r.id, { approve: true, ...reviewed(r.view) });
     expect(res.ok).toBe(true);
     expect(t.answerOf(r.id)).toMatchObject({ error: { code: 'invalid-request' } });
     expect(t.signedOf(r.id)).toBeUndefined();
@@ -779,7 +865,7 @@ describe('signDirect review and approval', () => {
       p.sites.mainnet = {};
       return p;
     });
-    await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    await t.answer(r.id, { approve: true, ...reviewed(r.view) });
     expect(t.answerOf(r.id)).toMatchObject({ error: { code: 'not-connected' } });
   });
 });
@@ -796,7 +882,7 @@ describe('an Approve that the last check refuses', () => {
     const r = await review(t);
     // The node stops answering between the review and the Approve.
     t.node.estimate = () => Promise.reject(new TransportError('unreachable'));
-    const res = await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    const res = await t.answer(r.id, { approve: true, ...reviewed(r.view) });
     expect(res).toEqual({ ok: true, value: { refused: NO_NODE } });
     expect(t.answerOf(r.id)).toEqual({ id: r.id, error: NO_NODE });
     expect(t.signedOf(r.id)).toBeUndefined();
@@ -812,7 +898,7 @@ describe('an Approve that the last check refuses', () => {
     const r = await review(t);
     const next = await t.ask('signDirect', request({ memo: 'second' }).params);
     t.node.account = null;
-    const res = await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    const res = await t.answer(r.id, { approve: true, ...reviewed(r.view) });
     const unfunded = { code: 'invalid-request', message: 'Fund this address first.' };
     expect(res).toEqual({ ok: true, value: { refused: unfunded } });
     expect(t.answerOf(r.id)).toEqual({ id: r.id, error: unfunded });
@@ -829,7 +915,7 @@ describe('an Approve that the last check refuses', () => {
       p.sites.mainnet = {};
       return p;
     });
-    const res = await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    const res = await t.answer(r.id, { approve: true, ...reviewed(r.view) });
     expect(res).toEqual({ ok: true, value: { refused: NOT_CONNECTED } });
     expect(t.answerOf(r.id)).toEqual({ id: r.id, error: NOT_CONNECTED });
   });
@@ -838,7 +924,7 @@ describe('an Approve that the last check refuses', () => {
     const t = await rig();
     await t.connect();
     const r = await review(t);
-    expect(await t.answer(r.id, { approve: true, fee: feeFor(r.view) })).toEqual({
+    expect(await t.answer(r.id, { approve: true, ...reviewed(r.view) })).toEqual({
       ok: true,
       value: {},
     });
@@ -849,13 +935,13 @@ describe('an Approve that the last check refuses', () => {
     const t = await rig();
     await t.connect();
     const r = await review(t);
-    const changed = await t.answer(r.id, {
-      approve: true,
-      fee: { denom: 'ubze', amount: '1', gasLimit: r.view.fee.gasLimit },
-    });
+    const changed = await t.answer(
+      r.id,
+      approving(r.view, { denom: 'ubze', amount: '1', gasLimit: r.view.fee.gasLimit }),
+    );
     expect(changed).toMatchObject({ ok: false, error: { code: 'review-changed' } });
     await t.wallet.weakLock();
-    const locked = await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    const locked = await t.answer(r.id, { approve: true, ...reviewed(r.view) });
     expect(locked).toMatchObject({ ok: false, error: { code: 'needs-password' } });
     expect(t.answerOf(r.id)).toBeUndefined();
     expect(await t.dapp.queue()).toMatchObject({ count: 1, headId: r.id });
@@ -870,7 +956,7 @@ describe('signDirect in the weak lock', () => {
     const r = await review(t);
     expect(r.view.locked).toBe(true);
 
-    const early = await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    const early = await t.answer(r.id, { approve: true, ...reviewed(r.view) });
     expect(early).toMatchObject({ ok: false, error: { code: 'needs-password' } });
     expect(t.answerOf(r.id)).toBeUndefined();
 
@@ -882,7 +968,7 @@ describe('signDirect in the weak lock', () => {
     expect(right).toMatchObject({ ok: true, value: { status: 'ok' } });
     const view = await t.dapp.current();
     expect(view).toMatchObject({ status: 'sign', locked: false });
-    await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    await t.answer(r.id, { approve: true, ...reviewed(r.view) });
     expect(t.signedOf(r.id).signature.signature).toBeTypeOf('string');
   });
 });
@@ -1137,7 +1223,7 @@ describe('a sign request under review when its site moves to another address', (
     const r = await review(t);
     expect(r.view.signer).toMatchObject({ address: MAIN.address });
     expect(await t.dapp.sites.change(ORIGIN, 1, 'mainnet')).toEqual({ ok: true, value: {} });
-    await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    await t.answer(r.id, { approve: true, ...reviewed(r.view) });
     expect(t.answerOf(r.id)).toMatchObject({ error: { code: 'not-connected' } });
     expect(t.signedOf(r.id)).toBeUndefined();
   });
@@ -1168,7 +1254,7 @@ describe('signDirect with a fee the site set', () => {
       ['ubze', '2000', undefined],
       ['uother', '500', undefined],
     ]);
-    expect((await t.answer(r.id, { approve: true, fee: feeFor(r.view) })).ok).toBe(true);
+    expect((await t.answer(r.id, { approve: true, ...reviewed(r.view) })).ok).toBe(true);
     expect(signedFee(t, r.id)).toMatchObject({
       amount: [{ denom: 'ubze', amount: '5000' }],
       gasLimit: '250000',
@@ -1181,6 +1267,7 @@ describe('signDirect with a fee the site set', () => {
     const r = await review(t, site([['ubze', 5_000n]], 250_000n));
     await t.answer(r.id, {
       approve: true,
+      reviewKey: r.view.reviewKey,
       fee: { denom: 'ubze', amount: '2000', gasLimit: '200000' },
     });
     expect(signedFee(t, r.id)).toMatchObject({
@@ -1196,6 +1283,7 @@ describe('signDirect with a fee the site set', () => {
     expect(
       await t.answer(r.id, {
         approve: true,
+        reviewKey: r.view.reviewKey,
         fee: { denom: 'ubze', amount: '5000', gasLimit: '200000' },
       }),
     ).toMatchObject({ ok: false, error: { code: 'review-changed' } });
@@ -1211,7 +1299,7 @@ describe('signDirect with a fee the site set', () => {
     const below = await review(t, site([['ubze', 2_499n]], 250_000n));
     expect(below.view.siteFee).toEqual({ status: 'low' });
     expect(below.view.fee).toMatchObject({ amount: '2499', setBy: ORIGIN });
-    await t.answer(below.id, { approve: true, fee: feeFor(below.view) });
+    await t.answer(below.id, { approve: true, ...reviewed(below.view) });
     expect(signedFee(t, below.id)).toMatchObject({
       amount: [{ denom: 'ubze', amount: '2499' }],
       gasLimit: '250000',
@@ -1337,7 +1425,7 @@ describe('signDirect with a fee the site set', () => {
     const ok = await review(t, site([['uother', 500n]], 300_000n));
     expect(ok.view.siteFee).toEqual({ status: 'ok' });
     expect(ok.view.fee).toMatchObject({ denom: 'uother', symbol: 'OTH', setBy: ORIGIN });
-    await t.answer(ok.id, { approve: true, fee: feeFor(ok.view) });
+    await t.answer(ok.id, { approve: true, ...reviewed(ok.view) });
     expect(signedFee(t, ok.id)).toMatchObject({
       amount: [{ denom: 'uother', amount: '500' }],
       gasLimit: '300000',
@@ -1404,7 +1492,7 @@ describe('signDirect with a fee the site set', () => {
       expect(r.view.fee).toMatchObject({ denom: 'ubze', amount: '2000', gasLimit: '200000' });
       expect(r.view.fee.setBy).toBeUndefined();
       expect(r.view.options.every((o) => o.setBy === undefined)).toBe(true);
-      await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+      await t.answer(r.id, { approve: true, ...reviewed(r.view) });
       expect(signedFee(t, r.id)).toMatchObject({
         amount: [{ denom: 'ubze', amount: '2000' }],
         gasLimit: '200000',
@@ -1428,7 +1516,7 @@ describe('signDirect with a fee the site set', () => {
     const r = await review(t, site([['ubze', 2_500n]], 250_000n));
     expect(r.view.options).toHaveLength(1);
     expect(r.view.siteFee).toEqual({ status: 'ok' });
-    await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    await t.answer(r.id, { approve: true, ...reviewed(r.view) });
     expect(signedFee(t, r.id)).toMatchObject({ amount: [{ denom: 'ubze', amount: '2500' }] });
   });
 });
@@ -1465,7 +1553,7 @@ describe('signDirect with Advanced gas limit and price', () => {
     await t.connect();
     const r = await review(t);
     // 300,000 gas x 0.02 = 6,000 ubze.
-    const res = await t.answer(r.id, { approve: true, fee: custom('6000', '300000', 2) });
+    const res = await t.answer(r.id, approving(r.view, custom('6000', '300000', 2)));
     expect(res.ok).toBe(true);
     expect(signedFee(t, r.id)).toEqual({
       amount: [{ denom: 'ubze', amount: '6000' }],
@@ -1479,7 +1567,7 @@ describe('signDirect with Advanced gas limit and price', () => {
     const t = await rig();
     await t.connect();
     const r = await review(t);
-    await t.answer(r.id, { approve: true, fee: custom('1500', '150000') });
+    await t.answer(r.id, approving(r.view, custom('1500', '150000')));
     expect(signedFee(t, r.id)).toMatchObject({ gasLimit: '150000' });
   });
 
@@ -1497,15 +1585,16 @@ describe('signDirect with Advanced gas limit and price', () => {
       { ...custom('6000', '300000', 2), denom: 'ufree' },
     ];
     for (const fee of refused) {
-      expect(await t.answer(r.id, { approve: true, fee })).toMatchObject({
+      expect(await t.answer(r.id, approving(r.view, fee))).toMatchObject({
         ok: false,
         error: { code: 'review-changed' },
       });
     }
     t.node.balances = new Map([['ubze', 5_999n]]);
-    expect(await t.answer(r.id, { approve: true, fee: custom('6000', '300000', 2) })).toMatchObject(
-      { ok: false, error: { code: 'review-changed' } },
-    );
+    expect(await t.answer(r.id, approving(r.view, custom('6000', '300000', 2)))).toMatchObject({
+      ok: false,
+      error: { code: 'review-changed' },
+    });
   });
 
   it("replaces a site's fee with one priced for the user's settings", async () => {
@@ -1513,7 +1602,7 @@ describe('signDirect with Advanced gas limit and price', () => {
     await t.connect();
     const r = await review(t, site([['ubze', 1_200n]], 120_000n));
     expect(r.view.siteFee).toEqual({ status: 'gas' });
-    await t.answer(r.id, { approve: true, fee: custom('2250', '225000') });
+    await t.answer(r.id, approving(r.view, custom('2250', '225000')));
     expect(signedFee(t, r.id)).toEqual({
       amount: [{ denom: 'ubze', amount: '2250' }],
       gasLimit: '225000',
@@ -1533,11 +1622,11 @@ describe('signDirect with Advanced gas limit and price', () => {
     // 200,000 gas is 2,000 ubze, 333.3 uother at 6 ubze each, 367 with the 10% margin; one gas
     // less prices the same but is below the simulation in another token.
     const fee = (gasLimit: string) => ({ ...custom('367', gasLimit), denom: 'uother' });
-    expect(await t.answer(r.id, { approve: true, fee: fee('199999') })).toMatchObject({
+    expect(await t.answer(r.id, approving(r.view, fee('199999')))).toMatchObject({
       ok: false,
       error: { code: 'review-changed' },
     });
-    expect((await t.answer(r.id, { approve: true, fee: fee('200000') })).ok).toBe(true);
+    expect((await t.answer(r.id, approving(r.view, fee('200000')))).ok).toBe(true);
     expect(signedFee(t, r.id)).toMatchObject({
       amount: [{ denom: 'uother', amount: '367' }],
       gasLimit: '200000',
@@ -1621,7 +1710,7 @@ describe('an approval is bound to the request on screen', () => {
 
     const res = await t.dapp.answer(ID, {
       approve: true,
-      fee: feeFor(view),
+      ...reviewed(view),
       ticket: view.ticket,
     });
     expect(res).toMatchObject({ ok: false, error: { code: 'unknown-request' } });
@@ -1640,7 +1729,7 @@ describe('an approval is bound to the request on screen', () => {
     const view = await reviewOn(t);
     const res = await t.dapp.answer(ID, {
       approve: true,
-      fee: feeFor(view),
+      ...reviewed(view),
       ticket: `${view.ticket}-other`,
     });
     expect(res).toMatchObject({ ok: false, error: { code: 'unknown-request' } });
@@ -1663,7 +1752,7 @@ describe('an approval is bound to the request on screen', () => {
     };
     const approving = t.dapp.answer(ID, {
       approve: true,
-      fee: feeFor(view),
+      ...reviewed(view),
       ticket: view.ticket,
     });
     await vi.waitFor(() => {
@@ -1677,7 +1766,7 @@ describe('an approval is bound to the request on screen', () => {
     expect((await t.dapp.queue()).headId).toBeUndefined();
     const second = await t.dapp.answer(ID, {
       approve: true,
-      fee: feeFor(view),
+      ...reviewed(view),
       ticket: view.ticket,
     });
     expect(second).toMatchObject({ ok: false, error: { code: 'unknown-request' } });
@@ -1704,7 +1793,7 @@ describe('an approval is bound to the request on screen', () => {
     });
     const approving = t.dapp.answer(ID, {
       approve: true,
-      fee: feeFor(view),
+      ...reviewed(view),
       ticket: view.ticket,
     });
     await vi.waitFor(() => {
@@ -1723,7 +1812,7 @@ describe('an approval is bound to the request on screen', () => {
       error: { message: 'Duplicate request.' },
     });
 
-    await t.dapp.answer(ID, { approve: true, fee: feeFor(again), ticket: again.ticket });
+    await t.dapp.answer(ID, { approve: true, ...reviewed(again), ticket: again.ticket });
     expect(signedBodies(t)).toEqual([shown.bodyBytes]);
     expect(signedBodies(t)).not.toContainEqual(swapped.bodyBytes);
   });
