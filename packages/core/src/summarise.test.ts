@@ -604,17 +604,27 @@ describe('Fill orders', () => {
     expect((await run([fill('buy', [])])).level).toBe('unknown');
   });
 
-  it('is unknown when the market is unknown, and still lists each order', async () => {
+  it('needs the tick to buy on an unknown market, and still lists each order', async () => {
     const s = await run([fill('sell', undefined, 'nope/market')]);
-    expect(s.level).toBe('unknown');
+    expect(s.level).toBe('dangerous');
+    expect(needsTrust(s)).toBe(true);
+    expect(s.messages[0]?.pays).toBe("What this costs couldn't be read");
+    expect(s.dangers[0]?.title).toBe('The wallet cannot read what this costs');
+    // Selling on it gives up the amounts it lists.
+    expect((await run([fill('buy', undefined, 'nope/market')])).level).toBe('unknown');
     expect(s.rows).toContainEqual(['Order 1', '100000000 @ 0.3 (base units)']);
     expect(s.rows).toContainEqual(['Order 2', '50000000 @ 0.31 (base units)']);
   });
 
-  it('is unknown when an item is unreadable or the type is not buy/sell', async () => {
-    expect((await run([fill('sell', [{ price: '1', amount: 'x' }])])).level).toBe('unknown');
-    expect((await run([fill('sell', [{ price: 'abc', amount: '1' }])])).level).toBe('unknown');
-    expect((await run([fill('sell', [{ price: '1e3', amount: '1' }])])).level).toBe('unknown');
+  it('needs the tick to buy when an item is unreadable, and is unknown to sell or for another type', async () => {
+    for (const item of [
+      { price: '1', amount: 'x' },
+      { price: 'abc', amount: '1' },
+      { price: '1e3', amount: '1' },
+    ]) {
+      expect((await run([fill('sell', [item])])).level).toBe('dangerous');
+      expect((await run([fill('buy', [item])])).level).toBe('unknown');
+    }
     expect((await run([fill('both')])).level).toBe('unknown');
   });
 });
@@ -3985,7 +3995,10 @@ describe('the charge line of the main view', () => {
     const raffle = sample(MsgStartRaffle.typeUrl);
     const line = 'Message 1, Send: 1,000.00 BZE · Message 2, Start raffle: Costs 1,000.00 VDL';
     expect(await paysOf(exec(send(), raffle))).toBe(line);
-    expect(await paysOf(exec(exec(send(), raffle)))).toBe(line);
+    // Numbered like the rows: message 1 of the outer exec holds 1.1 and 1.2.
+    expect(await paysOf(exec(exec(send(), raffle), send()))).toBe(
+      'Message 1.1, Send: 1,000.00 BZE · Message 1.2, Start raffle: Costs 1,000.00 VDL · Message 2, Send: 1,000.00 BZE',
+    );
     const many = await paysOf(exec(...Array.from({ length: 12 }, () => send())));
     expect(many).toMatch(/^Message 1, Send: 1,000\.00 BZE · /);
     expect(many).toContain('Message 10, Send: 1,000.00 BZE');
@@ -4045,5 +4058,98 @@ describe('the charge line of the main view', () => {
     expect(s.messages[0]?.pays).toBe(
       'Plus a trading fee of 0.10 BZE if it fills at once, none if it waits on the book',
     );
+  });
+
+  describe('in an exec of several messages', () => {
+    const lineOf = (msg: AnyMsg) => paysOf(exec(send(), msg));
+
+    it('states what a token burn destroys, and nothing for a mint', async () => {
+      expect(await lineOf(sample(factory.MsgBurn.typeUrl))).toMatch(/ · Message 2, Burn: \S/);
+      expect(await lineOf(sample(factory.MsgMint.typeUrl))).toBe('Message 1, Send: 1,000.00 BZE');
+    });
+
+    it('says that the cost of a message it cannot read could not be read', async () => {
+      const line = await lineOf({
+        typeUrl: '/bze.newmodule.MsgDoSomething',
+        value: new Uint8Array(),
+      });
+      expect(line).toMatch(/ · Message 2, .+: What this costs couldn't be read$/);
+      const odd = await lineOf(pack(MsgFundBurner, { creator: ME, amount: 'lots' }));
+      expect(odd).toBe(
+        "Message 1, Send: 1,000.00 BZE · Message 2, Burn: What this costs couldn't be read",
+      );
+    });
+
+    it('states the amount of a sell order on a market it cannot read, not only its fee', async () => {
+      expect(await lineOf(order('sell', '500', '0.335', 'nope/market'))).toMatch(
+        / · Message 2, Sell order: 500 \(base units\); plus a trading fee /,
+      );
+    });
+
+    it('states what unstaking and moving stake move', async () => {
+      for (const type of [
+        MsgUndelegate.typeUrl,
+        MsgBeginRedelegate.typeUrl,
+        MsgCancelUnbondingDelegation.typeUrl,
+      ]) {
+        const s = await run([sample(type)]);
+        expect(await lineOf(sample(type)), type).toContain(
+          `Message 2, ${s.messages[0]?.title ?? ''}: ${s.hero}`,
+        );
+      }
+    });
+
+    /**
+     * Types that give up, move and charge nothing of the account they run from. A type that is
+     * not here must show in the charge line of an exec.
+     */
+    const MOVES_NOTHING = new Set([
+      MsgCancelOrder.typeUrl,
+      MsgVote.typeUrl,
+      MsgGrant.typeUrl,
+      MsgGrantAllowance.typeUrl,
+      MsgSetWithdrawAddress.typeUrl,
+      MsgWithdrawDelegatorReward.typeUrl,
+      MsgMoveIbcLockedCoins.typeUrl,
+      rewards.MsgExitStaking.typeUrl,
+      rewards.MsgClaimStakingRewards.typeUrl,
+      rewards.MsgDeleteStakingReward.typeUrl,
+      rewards.MsgActivateTradingReward.typeUrl,
+      rewards.MsgExitDenomReward.typeUrl,
+      rewards.MsgClaimDenomRewards.typeUrl,
+      factory.MsgMint.typeUrl,
+      factory.MsgChangeAdmin.typeUrl,
+      factory.MsgSetDenomMetadata.typeUrl,
+      factory.MsgSetDenomBranding.typeUrl,
+      factory.MsgSetDenomConfig.typeUrl,
+      factory.MsgDisableMinting.typeUrl,
+      dao.MsgAdminExecute.typeUrl,
+      dao.MsgNominateAdmin.typeUrl,
+      dao.MsgAcceptAdminNomination.typeUrl,
+      dao.MsgWithdrawAdminNomination.typeUrl,
+      dao.MsgVote.typeUrl,
+      dao.MsgCancelProposal.typeUrl,
+      dao.MsgSettleProposal.typeUrl,
+      dao.MsgCleanupProposal.typeUrl,
+      dao.MsgCleanupTopUpRecords.typeUrl,
+      dao.MsgUpdateDaoConfig.typeUrl,
+      dao.MsgUpdateMetadata.typeUrl,
+      dao.MsgUpdateElectorate.typeUrl,
+      dao.MsgUpdateMembers.typeUrl,
+      guardian.MsgTightenRateLimit.typeUrl,
+      guardian.MsgBlockDenom.typeUrl,
+      guardian.MsgDisableMessages.typeUrl,
+      guardian.MsgHaltTradingDenoms.typeUrl,
+      guardian.MsgHaltChain.typeUrl,
+      guardian.MsgPauseAutomation.typeUrl,
+      guardian.MsgCloseChannel.typeUrl,
+    ]);
+
+    it.each(Object.keys(WELL_FORMED))('lists %s unless it moves nothing', async (type) => {
+      const msg = WELL_FORMED[type];
+      if (!msg) throw new Error(type);
+      if (MOVES_NOTHING.has(type)) return;
+      expect(await lineOf(msg)).toContain(' · Message 2');
+    });
   });
 });

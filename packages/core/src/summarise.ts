@@ -230,6 +230,9 @@ export interface SummaryOptions {
 }
 
 /** What one message says, before it is merged into a transaction summary. */
+/** One line of an exec's charge line: a message under its number, or a count of the rest. */
+type ExecCharge = { at: number[]; title: string; said: string } | { at: number[]; more: number };
+
 interface Parts {
   level: RiskLevel;
   icon: MsgIcon;
@@ -245,10 +248,14 @@ interface Parts {
   /** See `MsgSummary.pays`. */
   pays?: string;
   /**
-   * What the message gives up, as its hero or sub states it, so that a wrapper listing several
-   * messages can say it too; absent when it gives up nothing or the charge line says it.
+   * What the message gives up or moves, as its hero or sub states it, so that a wrapper listing
+   * several messages can say it too; absent when it moves nothing or the charge line says it.
    */
   spent?: string;
+  /** An amount or price it pays is written in a way the wallet does not read. */
+  costUnread?: true;
+  /** Set only by an exec of several messages: the lines of its charge line. */
+  charged?: ExecCharge[];
   /** The market a trade message acts on, for the shared-market line of a multi-message tx. */
   marketId?: string;
   marketPair?: string;
@@ -274,6 +281,9 @@ function costDanger(text: string): DangerNotice {
 
 /** The charge line of a message whose cost the wallet could not read. */
 const COST_LINE_UNREAD = "What this costs couldn't be read";
+
+/** The charge line of a stake whose lock the wallet could not read. */
+const LOCK_LINE_UNREAD = "What this locks couldn't be read";
 
 /** A fee row's value as part of a charge line; null when the fee is none. */
 function feeCharge(fee: string, what: string): string | null {
@@ -326,8 +336,8 @@ function paying(p: Parts, ...amounts: string[]): Parts {
     return { ...p, level: riskiest([p.level, 'unknown']) };
   }
   return p.danger
-    ? { ...p, level: 'dangerous', nested: [...(p.nested ?? []), AMOUNT_UNREAD] }
-    : { ...p, level: 'dangerous', danger: AMOUNT_UNREAD };
+    ? { ...p, level: 'dangerous', costUnread: true, nested: [...(p.nested ?? []), AMOUNT_UNREAD] }
+    : { ...p, level: 'dangerous', costUnread: true, danger: AMOUNT_UNREAD };
 }
 
 /**
@@ -343,7 +353,9 @@ const signedPrice = (raw: string): boolean => raw.startsWith('+');
 
 /** `p` as it is, or needing the tick with `PRICE_UNREAD` when one of `prices` is signed. */
 function pricing(p: Parts, prices: string[]): Parts {
-  return prices.some(signedPrice) ? { ...p, level: 'dangerous', danger: PRICE_UNREAD } : p;
+  return prices.some(signedPrice)
+    ? { ...p, level: 'dangerous', costUnread: true, danger: PRICE_UNREAD }
+    : p;
 }
 
 const RISK_ORDER: Record<RiskLevel, number> = { normal: 0, unknown: 1, dangerous: 2 };
@@ -847,6 +859,10 @@ async function createOrderParts(l: Lookups, msg: MsgCreateOrder): Promise<Parts>
       ],
       marketId: msg.marketId,
       ...paysOf(charges(null, [feeCharge(fee[1], 'trading fee')])),
+      // A sell gives up its amount, readable here in the chain's units.
+      ...spentOf(
+        msg.orderType === 'sell' && amount !== null ? `${amount.toString()} (base units)` : null,
+      ),
     };
     // A buy pays amount × price in the market's quote token: without the market, no total.
     if (msg.orderType === 'buy' && !market && amount !== null && isDecimal(msg.price)) {
@@ -962,7 +978,26 @@ async function fillOrdersParts(l: Lookups, msg: MsgFillOrders): Promise<Parts> {
       ...paysOf(charges(null, [feeCharge(fee[1], 'trading fee')])),
       marketId: msg.marketId,
       ...(market ? { marketPair: pair } : {}),
+      // A sell of readable items gives up their amounts, in the chain's units.
+      ...spentOf(
+        msg.orderType === 'buy' && items.length === count && count > 0
+          ? `${items.reduce((sum, item) => sum + item.amount, 0n).toString()} (base units)`
+          : null,
+      ),
     };
+    // A buyer pays amount × price of each order in the quote token: without the market or
+    // every order, no total.
+    if (buying && count > 0 && !msg.orders.some((item) => signedPrice(item.price))) {
+      return {
+        ...parts,
+        level: 'dangerous',
+        costUnread: true,
+        danger: costDanger(
+          "Filling sell orders pays each order's amount × its price in the market's quote token, and the wallet cannot work out that total.",
+        ),
+        pays: COST_LINE_UNREAD,
+      };
+    }
     return pricing(
       parts,
       msg.orders.map((item) => item.price),
@@ -1457,12 +1492,21 @@ function runByOther(p: Parts): Parts {
       return r.length === 3 ? [label, r[1], r[2]] : [label, r[1]];
     }),
     ...paysOf(p.pays === undefined ? undefined : payerNeutral(p.pays)),
+    ...(p.charged
+      ? {
+          charged: p.charged.map((c) => ('said' in c ? { ...c, said: payerNeutral(c.said) } : c)),
+        }
+      : {}),
   };
 }
 
 /** A wrapped message that could not be summarised. */
 function unreadableParts(msg: AnyMsg): Parts {
-  return { ...unknownParts(msg, `${safeText(msg.typeUrl)} (unreadable)`), level: 'dangerous' };
+  return {
+    ...unknownParts(msg, `${safeText(msg.typeUrl)} (unreadable)`),
+    level: 'dangerous',
+    costUnread: true,
+  };
 }
 
 const NESTED_LABEL = /^Message (\d+(?:\.\d+)*)$/;
@@ -1523,19 +1567,55 @@ function wrappedRows(
 }
 
 /**
- * What the shown messages of an exec give up and charge, each under its number and title, in
- * full; and how many messages past the list are not in it.
+ * What one shown message of an exec gives up, moves and charges, in full. A message the wallet
+ * cannot fully read says so, unless its own lines already do: a fee alone is not its amount.
  */
-function execCharges(inner: Parts[]): string | undefined {
-  const lines = inner.slice(0, MAX_EXEC_ROWS).flatMap((p, i) => {
-    const said = [p.spent, p.pays].filter((t): t is string => t !== undefined);
-    return said.length === 0 ? [] : [`Message ${String(i + 1)}, ${p.title}: ${said.join('; ')}`];
+function messageCharge(p: Parts): string | null {
+  const said = [p.spent, p.pays].filter((t): t is string => t !== undefined);
+  const unread = p.pays === COST_LINE_UNREAD || p.pays === LOCK_LINE_UNREAD;
+  if ((p.level === 'unknown' || p.unreadable || p.costUnread) && !unread) {
+    said.push(
+      p.spent === undefined
+        ? "what this costs couldn't be read"
+        : 'its amount may not be read as shown',
+    );
+  }
+  if (said.length === 0) return null;
+  const [first = '', ...rest] = said;
+  const lower = (t: string) => t.charAt(0).toLowerCase() + t.slice(1);
+  return [first.charAt(0).toUpperCase() + first.slice(1), ...rest.map(lower)].join('; ');
+}
+
+/**
+ * The lines of an exec's charge line: each shown message that gives up, moves or charges
+ * something, under its number (`2.1` inside a nested exec), and how many are not listed.
+ */
+function execCharges(inner: Parts[]): ExecCharge[] {
+  const lines: ExecCharge[] = [];
+  inner.slice(0, MAX_EXEC_ROWS).forEach((p, i) => {
+    if (p.charged) {
+      for (const line of p.charged) lines.push({ ...line, at: [i + 1, ...line.at] });
+      return;
+    }
+    const said = messageCharge(p);
+    if (said !== null) lines.push({ at: [i + 1], title: p.title, said });
   });
   const more = inner.length - MAX_EXEC_ROWS;
-  if (more > 0) {
-    lines.push(`${String(more)} more ${more === 1 ? 'message is' : 'messages are'} not listed`);
-  }
-  return lines.length === 0 ? undefined : lines.join(' · ');
+  if (more > 0) lines.push({ at: [], more });
+  return lines;
+}
+
+/** An exec's charge line, from its lines. */
+function execChargeLine(lines: ExecCharge[]): string | undefined {
+  const texts = lines.map((line) => {
+    const n = line.at.map(String).join('.');
+    if ('more' in line) {
+      const rest = `${String(line.more)} more ${line.more === 1 ? 'message is' : 'messages are'} not listed`;
+      return n === '' ? rest : `Message ${n}: ${rest}`;
+    }
+    return `Message ${n}, ${line.title}: ${line.said}`;
+  });
+  return texts.length === 0 ? undefined : texts.join(' · ');
 }
 
 /**
@@ -1589,11 +1669,16 @@ async function execParts(l: Lookups, msg: MsgExec, depth: number, me?: string): 
       nested,
       ...paysOf(only.pays),
       ...spentOf(only.spent),
+      ...(only.costUnread || only.unreadable || only.level === 'unknown'
+        ? { costUnread: true as const }
+        : {}),
+      ...(only.charged ? { charged: only.charged } : {}),
     };
   }
   const rows = wrappedRows(msg.msgs, inner, (i) =>
     authorityRow(authorities[i] ?? { kind: 'unknown' }),
   );
+  const charged = execCharges(inner);
   const count = msg.msgs.length;
   return {
     level: 'dangerous',
@@ -1604,7 +1689,8 @@ async function execParts(l: Lookups, msg: MsgExec, depth: number, me?: string): 
     rows,
     danger,
     nested,
-    ...paysOf(execCharges(inner)),
+    ...paysOf(execChargeLine(charged)),
+    charged,
   };
 }
 
@@ -1754,7 +1840,7 @@ async function joinStakingParts(l: Lookups, msg: MsgJoinStaking): Promise<Parts>
       danger: costDanger(
         `This locks ${baseUnits(msg.amount)} of the reward's staking token, for as long as the reward says.`,
       ),
-      pays: "What this locks couldn't be read",
+      pays: LOCK_LINE_UNREAD,
     };
   }
   const [amount, minStake] = await Promise.all([
@@ -2097,6 +2183,7 @@ async function mintOrBurnParts(
   icon: MsgIcon,
   title: string,
   sub: string,
+  destroys: boolean,
 ): Promise<Parts> {
   const coins = parseCoinString(raw);
   const amount = coins ? await l.coins(coins, true) : safeText(raw, 200);
@@ -2107,6 +2194,8 @@ async function mintOrBurnParts(
     hero: amount,
     sub,
     rows: [['Amount', amount]],
+    // A burn destroys coins of the account it runs from; a mint takes none.
+    ...spentOf(destroys && coins ? amount : null),
   };
 }
 
@@ -2953,8 +3042,10 @@ async function stakingParts(
     hero: amount ?? 'Unreadable amount',
     sub,
     rows: [...rows, ['Amount', amount ?? 'Unreadable amount']],
+    // Staked, unstaked or moved: an amount a list of several messages must not leave out.
+    ...spentOf(amount),
   };
-  return pays ? paying({ ...parts, ...spentOf(amount) }, coinAmount(coin)) : parts;
+  return pays ? paying(parts, coinAmount(coin)) : parts;
 }
 
 function setWithdrawAddressParts(l: Lookups, msg: MsgSetWithdrawAddress): Parts {
@@ -3450,6 +3541,7 @@ async function partsOf(l: Lookups, msg: AnyMsg, depth = 0, me?: string): Promise
           'create',
           'Mint',
           'new tokens, as token admin',
+          false,
         );
       case factory.MsgBurn.typeUrl:
         return await mintOrBurnParts(
@@ -3458,6 +3550,7 @@ async function partsOf(l: Lookups, msg: AnyMsg, depth = 0, me?: string): Promise
           'burn',
           'Burn',
           'as token admin',
+          true,
         );
       case factory.MsgChangeAdmin.typeUrl:
         return await changeAdminParts(l, factory.MsgChangeAdmin.decode(msg.value));
