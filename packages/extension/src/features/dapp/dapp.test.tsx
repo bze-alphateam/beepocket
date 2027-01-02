@@ -103,7 +103,15 @@ function rig(
       </LockEnvProvider>
     </ClientProvider>,
   );
-  return { host, call, close, rerender: () => act(() => rerender()) };
+  return {
+    host,
+    call,
+    close,
+    rerender: () =>
+      act(() => {
+        rerender();
+      }),
+  };
 }
 
 const settle = () =>
@@ -1514,7 +1522,9 @@ describe('the request window after an Approve the wallet refused', () => {
     await settle();
     expect(title(t.host)).toBe(en['dapp.refused.sign']);
     expect(button(t.host, en['dapp.refused.close'])?.disabled).toBe(true);
-    await act(() => release?.(fail('internal', 'The wallet service did not answer.')));
+    await act(() => {
+      release?.(fail('internal', 'The wallet service did not answer.'));
+    });
     await settle();
     expect(title(t.host)).toBe(en['dapp.refused.sign']);
     expect(button(t.host, en['dapp.refused.close'])?.disabled).toBe(false);
@@ -1565,7 +1575,10 @@ describe('the request window while an answer is out', () => {
         for (const fn of [...polls, ...timers, ...locks]) fn();
       });
     const reads = () => t.call.mock.calls.filter(([m]) => m === 'dapp.current').length;
-    const answer = (r: Result<unknown>) => act(() => reply?.(r));
+    const answer = (r: Result<unknown>) =>
+      act(() => {
+        reply?.(r);
+      });
     return { ...t, nudge, reads, answer };
   };
 
@@ -1641,7 +1654,13 @@ describe('the request window while an answer is out', () => {
     const promise = new Promise<Result<unknown>>((resolve) => {
       open = resolve;
     });
-    return { promise, open: (r: Result<unknown>) => act(() => open(r)) };
+    return {
+      promise,
+      open: (r: Result<unknown>) =>
+        act(() => {
+          open(r);
+        }),
+    };
   };
   type Step = Result<unknown> | { promise: Promise<Result<unknown>> };
   const replyOf = (step: Step) =>
