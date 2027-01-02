@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../../i18n';
 import { Layout } from '../../popup/Layout';
 import { useClient } from '../../popup/client-context';
-import type { CurrentRequest, QueueView } from '../../protocol';
+import type { CurrentRequest, QueueView, Result } from '../../protocol';
 import { Banner, Button, DetailCard, ResultLayout, SiteCard, Spinner } from '../../ui';
 import { PasswordGate } from '../lock/PasswordGate';
 import { useHomeEnv } from '../home/env';
@@ -166,11 +166,10 @@ export function RequestScreen({ close }: RequestScreenProps) {
   /**
    * An answer is out. The worker took the request out of the queue before it finishes, so what
    * the poll, a lock change or the expiry timer would read says nothing yet: they wait. One that
-   * came meanwhile (`missed`) asks again once the answer is settled, unless it moved on already.
+   * came meanwhile (`missed`) asks again once the answer is settled.
    */
   const answering = useRef(false);
   const missed = useRef(false);
-  const moved = useRef(false);
   /** Counts the answers sent, so a read that started before one is known to be out of date. */
   const answers = useRef(0);
 
@@ -183,13 +182,18 @@ export function RequestScreen({ close }: RequestScreenProps) {
    */
   const refresh = useCallback(
     async (from?: string, passive = false) => {
-      const sent = answers.current;
-      const res = await client.call('dapp.current', {});
-      // An answer went out meanwhile: what this read says may already be out of date.
-      if (passive && (answering.current || answers.current !== sent)) {
-        if (answering.current) missed.current = true;
-        return;
-      }
+      let sent: number;
+      let res: Result<CurrentRequest>;
+      // An answer went out meanwhile: what a passive read says may be out of date. It asks
+      // again, at once when that answer is settled, else once it is.
+      do {
+        sent = answers.current;
+        res = await client.call('dapp.current', {});
+        if (passive && answering.current) {
+          missed.current = true;
+          return;
+        }
+      } while (passive && answers.current !== sent);
       if (!res.ok) {
         setLoad({ status: 'failed' });
         return;
@@ -232,11 +236,12 @@ export function RequestScreen({ close }: RequestScreenProps) {
     void refresh(undefined, true);
   }, [refresh]);
 
+  // Runs again when `close` changes: passive, so it never cuts into an answer that is out.
   useEffect(() => {
-    void refresh();
+    passiveRefresh();
     // Any change of the lock (here or in the toolbar popup) can change what the head needs.
     return events.subscribe(passiveRefresh);
-  }, [events, refresh, passiveRefresh]);
+  }, [events, passiveRefresh]);
 
   const ready = load.status === 'ready' ? load.view : null;
   const shown = useRef<CurrentRequest | null>(null);
@@ -269,7 +274,6 @@ export function RequestScreen({ close }: RequestScreenProps) {
   const count = live ?? ready?.count;
   /** Resolves once the worker's next view is on screen; the answered screen is inert till then. */
   const answeredThen = async (ticket: string, answer: Answer | undefined) => {
-    moved.current = true;
     if (answer?.status !== 'refused') {
       answered.current = answer ?? null;
       await refresh(ticket);
@@ -288,15 +292,15 @@ export function RequestScreen({ close }: RequestScreenProps) {
   const hold = async (run: () => Promise<void>) => {
     answers.current++;
     answering.current = true;
-    missed.current = false;
-    moved.current = false;
     try {
       await run();
     } finally {
       answering.current = false;
-      // Asked meanwhile, and the answer left the window as it was (it failed): ask now.
-      if (missed.current && !moved.current) void refresh();
-      missed.current = false;
+      // Something asked while the answer was out: ask now, as it would have.
+      if (missed.current) {
+        missed.current = false;
+        passiveRefresh();
+      }
     }
   };
   /** The user read the refusal: on to the next request, or the window closes. */

@@ -1,4 +1,5 @@
 import { encodeMsgSend, rawJson, summarise, type AnyMsg } from '@beepocket/core';
+import { useState } from 'preact/hooks';
 import { act } from 'preact/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { en } from '../../i18n';
@@ -78,19 +79,31 @@ function rig(
     events: { subscribe },
   };
   void act(() => undefined);
+  let rerender: () => void = () => undefined;
+  /** As `routes.tsx` does: a fresh `close` on every render. */
+  function Here() {
+    const [, setRenders] = useState(0);
+    rerender = () => {
+      setRenders((n) => n + 1);
+    };
+    return (
+      <RequestScreen
+        close={() => {
+          close();
+        }}
+      />
+    );
+  }
   const { host } = render(
     <ClientProvider client={{ call } as unknown as Client}>
       <LockEnvProvider {...lockEnv}>
         <HomeEnvProvider env={env}>
-          <Router
-            table={{ here: () => <RequestScreen close={close} /> }}
-            initial={{ name: 'here' }}
-          />
+          <Router table={{ here: () => <Here /> }} initial={{ name: 'here' }} />
         </HomeEnvProvider>
       </LockEnvProvider>
     </ClientProvider>,
   );
-  return { host, call, close };
+  return { host, call, close, rerender: () => act(() => rerender()) };
 }
 
 const settle = () =>
@@ -1511,6 +1524,7 @@ describe('the request window after an Approve the wallet refused', () => {
 
 describe('the request window while an answer is out', () => {
   const EMPTY: QueueView = { head: null, count: 0, origins: [] };
+  const NONE: CurrentRequest = { status: 'none' };
 
   /**
    * The window over `views` in turn (the last one kept), with `dapp.answer` left open until
@@ -1618,6 +1632,146 @@ describe('the request window while an answer is out', () => {
     expect(t.reads()).toBe(reads + 1);
     expect(t.host.textContent).toContain(en['dapp.sign.failed']);
     expect(t.host.querySelector('.bp-sign-big')).not.toBeNull();
+    expect(t.close).not.toHaveBeenCalled();
+  });
+
+  /** A reply the test gives when it wants to. */
+  const gate = () => {
+    let open: (r: Result<unknown>) => void = () => undefined;
+    const promise = new Promise<Result<unknown>>((resolve) => {
+      open = resolve;
+    });
+    return { promise, open: (r: Result<unknown>) => act(() => open(r)) };
+  };
+  type Step = Result<unknown> | { promise: Promise<Result<unknown>> };
+  const replyOf = (step: Step) =>
+    ('promise' in step ? step.promise : step) as unknown as Result<unknown>;
+
+  /**
+   * The window with each `dapp.current` and `dapp.answer` in turn from a script (the last step
+   * repeats); the poll finds the queue empty. Polls, timers and lock events are fired by hand.
+   */
+  const scriptRig = (reads: Step[], answers: Step[]) => {
+    const fired = { polls: [] as (() => void)[], timers: [] as (() => void)[] };
+    const locks: (() => void)[] = [];
+    const next = (steps: Step[]) => () =>
+      replyOf((steps.length > 1 ? steps.shift() : steps[0]) ?? ok(null));
+    const t = rig(
+      {
+        ...base,
+        'dapp.current': next(reads),
+        'dapp.answer': next(answers),
+        'dapp.queue': () => ok(EMPTY),
+      },
+      (_ms, fn) => {
+        fired.timers.push(fn);
+        return () => undefined;
+      },
+      (_ms, fn) => {
+        fired.polls.push(fn);
+        return () => undefined;
+      },
+      (fn) => {
+        locks.push(fn);
+        return () => undefined;
+      },
+    );
+    const fire = (fns: (() => void)[]) =>
+      act(() => {
+        for (const fn of fns.splice(0)) fn();
+      });
+    return {
+      ...t,
+      poll: () => fire(fired.polls.slice()),
+      timers: () => fire(fired.timers),
+      lock: () => fire(locks.slice()),
+      reads: () => t.call.mock.calls.filter(([m]) => m === 'dapp.current').length,
+    };
+  };
+  const R2: CurrentRequest = { ...CONNECT, id: 'r2', ticket: 'k-r2', count: 1 };
+  const approve = async (host: HTMLElement) => {
+    fireEvent(button(host, 'Approve'), 'click');
+    await settle();
+    await settle();
+  };
+
+  it('does not show what a poll read before the answer, once the answer moved on', async () => {
+    const stale = gate();
+    const t = scriptRig([ok({ ...SIGN, count: 2 }), stale, ok(R2)], [ok({})]);
+    await settle();
+    await settle();
+    await t.poll();
+    await settle();
+    await approve(t.host);
+    await t.timers();
+    await settle();
+    expect(t.host.textContent).toContain(en['dapp.connect.sees']);
+    // The read the poll started before Approve comes back with the request it found then.
+    await stale.open(ok({ ...SIGN, count: 2 }));
+    await settle();
+    await settle();
+    expect(t.host.textContent).toContain(en['dapp.connect.sees']);
+    expect(t.host.textContent).not.toContain('to Alex');
+  });
+
+  it('never closes the window mid-answer with the read it makes after a failed one', async () => {
+    const first = gate();
+    const second = gate();
+    const after = gate();
+    const t = scriptRig([ok({ ...SIGN, count: 1 }), after, ok(NONE)], [first, second]);
+    await settle();
+    await settle();
+    await approve(t.host);
+    await t.poll();
+    await settle();
+    await first.open(fail('internal', 'The wallet could not sign.'));
+    await settle();
+    await settle();
+    expect(t.reads()).toBe(2);
+    // Approve again while that read is still out; it then finds the queue empty.
+    await approve(t.host);
+    await after.open(ok(NONE));
+    await settle();
+    await settle();
+    expect(t.close).not.toHaveBeenCalled();
+    expect(t.host.textContent).toContain('to Alex');
+  });
+
+  it('keeps a lock change that comes while the next view loads', async () => {
+    const loading = gate();
+    const unlock: CurrentRequest = { status: 'unlock', origin: SIGN.origin };
+    const t = scriptRig([ok({ ...SIGN, count: 2 }), loading, ok(unlock)], [ok({})]);
+    await settle();
+    await settle();
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await t.lock();
+    await loading.open(ok(R2));
+    await settle();
+    await settle();
+    await t.timers();
+    await settle();
+    expect(t.reads()).toBe(3);
+    expect(t.host.textContent).toContain(en['dapp.unlock.title'].replace('{site}', SIGN.origin));
+  });
+
+  it('neither closes nor changes the view when it renders again mid-answer', async () => {
+    const answer = gate();
+    const t = scriptRig([ok({ ...SIGN, count: 1 }), ok(NONE)], [answer]);
+    await settle();
+    await settle();
+    await approve(t.host);
+    const reads = t.reads();
+    await t.rerender();
+    await settle();
+    await settle();
+    expect(t.close).not.toHaveBeenCalled();
+    expect(t.reads()).toBe(reads);
+    expect(t.host.textContent).toContain('to Alex');
+    await answer.open(ok({ refused: { code: 'invalid-request', message: 'x' } }));
+    await settle();
+    await settle();
+    expect(t.host.querySelector('h1')?.textContent).toBe(en['dapp.refused.sign']);
     expect(t.close).not.toHaveBeenCalled();
   });
 });
