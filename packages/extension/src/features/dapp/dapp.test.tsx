@@ -1,4 +1,10 @@
-import { encodeMsgSend, rawJson, summarise, type AnyMsg } from '@beepocket/core';
+import {
+  encodeMsgSend,
+  rawJson,
+  summarise,
+  type AnyMsg,
+  type SummaryContext,
+} from '@beepocket/core';
 import { act } from 'preact/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { en } from '../../i18n';
@@ -16,7 +22,13 @@ import type { Client } from '../../protocol/client';
 import { cleanup, fireEvent, render } from '../../ui/test-render';
 import { HomeEnvProvider, type HomeEnv, type Scheduler } from '../home/env';
 import { LockEnvProvider } from '../lock/env';
-import { grantMsg, nothingMsg } from '../../dapp/test-support';
+import {
+  articleMsg,
+  grantMsg,
+  nothingMsg,
+  proposalMsg,
+  startRaffleMsg,
+} from '../../dapp/test-support';
 import { RequestScreen } from './RequestScreen';
 
 afterEach(cleanup);
@@ -823,7 +835,7 @@ const grant = (): AnyMsg => grantMsg(ME, OTHER, '/cosmos.bank.v1beta1.MsgSend');
 /** A sign view for the messages, summarised by core exactly as the worker does. */
 async function signView(
   messages: AnyMsg[],
-  options: { locked?: boolean } = {},
+  options: { locked?: boolean; costs?: Partial<SummaryContext['costs']> } = {},
 ): Promise<Extract<RequestView, { status: 'sign' }>> {
   const summary = await summarise(messages, {
     tokens: {
@@ -846,6 +858,7 @@ async function signView(
       dao: () => Promise.reject(new Error('not read')),
       daoParams: () => Promise.reject(new Error('not read')),
       denomReward: () => Promise.reject(new Error('not read')),
+      ...options.costs,
     },
     ownAddresses: [ME],
     addressBook: () => null,
@@ -870,6 +883,63 @@ function setTick(host: HTMLElement): void {
 const tick = (host: HTMLElement) =>
   found(host.querySelector<HTMLButtonElement>('[role=alert] [role=checkbox]'));
 const ticked = (host: HTMLElement) => tick(host).getAttribute('aria-checked') === 'true';
+
+describe('the sign screen: what a request charges', () => {
+  const dao = {
+    id: 3n,
+    address: OTHER,
+    proposalCost: { denom: 'ubze', amount: 1_000_000n },
+    proposalDeposit: { denom: 'ubze', amount: 5_000_000n },
+    costDestination: 'burn' as const,
+    depositRefund: 'always' as const,
+    keptDepositDestination: 'burn' as const,
+  };
+  const costs = {
+    dao: () => Promise.resolve(dao),
+    publisher: () => Promise.resolve(null),
+    cointrunkParams: () =>
+      Promise.resolve({ anonArticleCost: { denom: 'ubze', amount: 25_000_000n } }),
+  };
+  const cases: [string, AnyMsg, string][] = [
+    [
+      'a DAO proposal',
+      proposalMsg(ME, 3, 'Fund the team'),
+      'Currently costs 1.00 BZE, plus a 5.00 BZE deposit',
+    ],
+    ['an article', articleMsg(ME, 'BZE ships', 'https://news.example/a'), 'Costs 25.00 BZE'],
+    ['a new raffle', startRaffleMsg(ME, 'ubze', '1000000000'), 'Costs 1,000.00 BZE'],
+  ];
+
+  it.each(cases)('shows what %s charges on the main view', async (_, msg, pays) => {
+    const t = signRig(await signView([msg], { costs }));
+    await settle();
+    expect(t.host.querySelector('.bp-sign-pays')?.textContent).toBe(pays);
+    // Without opening the details.
+    expect(t.host.querySelector('dt')).toBeNull();
+  });
+
+  it('shows what each message charges in the list of several', async () => {
+    const view = await signView(
+      cases.map(([, msg]) => msg),
+      { costs },
+    );
+    const t = signRig(view);
+    await settle();
+    const rows = [...t.host.querySelectorAll<HTMLButtonElement>('ol .bp-sign-row')];
+    expect(rows).toHaveLength(3);
+    cases.forEach(([, , pays], i) => {
+      expect(rows[i]?.textContent).toContain(pays);
+    });
+  });
+
+  it('says on the main view when the cost could not be read', async () => {
+    const t = signRig(await signView([proposalMsg(ME, 3, 'Fund the team')]));
+    await settle();
+    expect(t.host.querySelector('.bp-sign-pays')?.textContent).toBe(
+      "What this costs couldn't be read",
+    );
+  });
+});
 
 describe('the sign screen: risk levels', () => {
   it('drops the tick when the summary on screen changes', async () => {

@@ -120,6 +120,7 @@ function Hero({ message: m, json }: { message: MsgSummary; json: string | undefi
           <span class="bp-sign-kind">{m.title}</span>
           <h2 class="bp-sign-big">{m.hero}</h2>
           {m.sub !== '' && <p class="bp-sign-sub">{m.sub}</p>}
+          {m.pays !== undefined && <p class="bp-sign-sub bp-sign-pays">{m.pays}</p>}
           {m.level === 'unknown' && (
             <p class="bp-sign-note bp-sign-note-warn" role="note">
               {t('dapp.sign.unchecked')}
@@ -131,6 +132,10 @@ function Hero({ message: m, json }: { message: MsgSummary; json: string | undefi
   );
 }
 
+/** A message's one line, followed by what it charges beyond it. */
+const withCharge = (line: string, pays: string | undefined): string =>
+  pays === undefined ? line : `${line} · ${pays}`;
+
 /** One message of several: its icon and one line; a tap opens its details. */
 function MessageRow(props: { message: MsgSummary; json: string | undefined; onOpen: () => void }) {
   const { message: m } = props;
@@ -139,9 +144,7 @@ function MessageRow(props: { message: MsgSummary; json: string | undefined; onOp
     ? bytes === null
       ? t('dapp.sign.unknownShort')
       : `${t('dapp.sign.unknownShort')} · ${notDecoded(bytes)}`
-    : m.level === 'unknown'
-      ? t('dapp.sign.unchecked')
-      : m.line;
+    : withCharge(m.level === 'unknown' ? t('dapp.sign.unchecked') : m.line, m.pays);
   return (
     <li>
       <button

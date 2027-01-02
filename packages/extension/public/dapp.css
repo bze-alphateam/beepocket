@@ -136,6 +136,12 @@
   overflow-wrap: anywhere;
 }
 
+/* What a message charges beyond its hero: as plain to read as the amount itself. */
+.bp-sign-pays {
+  color: var(--bp-text);
+  font-weight: 600;
+}
+
 .bp-sign-note {
   font-size: 14px;
   font-weight: 600;

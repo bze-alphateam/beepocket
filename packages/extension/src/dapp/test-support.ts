@@ -94,3 +94,35 @@ export function execMsg(grantee: string, ...msgs: AnyMsg[]): AnyMsg {
     value: cat(textField(1, grantee), ...msgs.map((m) => bytesField(2, any(m.typeUrl, m.value)))),
   };
 }
+
+/** A DAO `MsgSubmitProposal` by `proposer` to DAO `daoId`, running no messages. */
+export function proposalMsg(proposer: string, daoId: number, title: string): AnyMsg {
+  return {
+    typeUrl: '/bze.dao.MsgSubmitProposal',
+    value: cat(textField(1, proposer), varint(2 << 3), varint(daoId), textField(3, title)),
+  };
+}
+
+/** A cointrunk `MsgAddArticle` by `publisher`. */
+export function articleMsg(publisher: string, title: string, url: string): AnyMsg {
+  return {
+    typeUrl: '/bze.cointrunk.MsgAddArticle',
+    value: cat(textField(1, publisher), textField(2, title), textField(3, url)),
+  };
+}
+
+/** A burner `MsgStartRaffle` by `creator` with a `pot` of `denom`. */
+export function startRaffleMsg(creator: string, denom: string, pot: string): AnyMsg {
+  return {
+    typeUrl: '/bze.burner.MsgStartRaffle',
+    value: cat(
+      textField(1, creator),
+      textField(2, pot),
+      textField(3, '7'),
+      textField(4, '100'),
+      textField(5, '0.5'),
+      textField(6, '1000000'),
+      textField(7, denom),
+    ),
+  };
+}
