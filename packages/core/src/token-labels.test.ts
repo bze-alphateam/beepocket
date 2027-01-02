@@ -61,6 +61,7 @@ function context(tokens: TokenResolver, chain: ReturnType<typeof stubChain>): Su
       tradebinParams: () => Promise.reject(new Error('offline')),
       tokenFactoryParams: () => Promise.reject(new Error('offline')),
     },
+    costs: chain,
     ownAddresses: [ME],
   };
 }

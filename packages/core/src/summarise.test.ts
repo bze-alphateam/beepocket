@@ -6,11 +6,15 @@ import {
   parseAmount,
   rawJson,
   summarise,
+  summaryKey,
   TokenResolver,
   type AnyMsg,
   type Market,
   type MarketOrder,
   type Pool,
+  type RewardScheduleInfo,
+  type RewardsParams,
+  type StakingRewardInfo,
   type SummaryContext,
   type TxSummary,
 } from './index';
@@ -97,6 +101,34 @@ const pool = (id: string, base: string, quote: string): Pool => ({
 });
 const POOLS = [pool('pool-bze-usdc', 'ubze', USDC), pool('pool-vdl-bze', VDL, 'ubze')];
 
+/** Staking reward 7: 2 VDL a day to BZE stakers, a week's lock. */
+const REWARD: StakingRewardInfo = {
+  rewardId: '7',
+  prizeAmount: 2_000_000n,
+  prizeDenom: VDL,
+  stakingDenom: 'ubze',
+  duration: 30,
+  payouts: 3,
+  minStake: 1_000_000n,
+  lock: 7,
+};
+/** Schedule 2 of the VDL holder reward: 3 BZE a day. */
+const SCHEDULE: RewardScheduleInfo = {
+  scheduleId: '2',
+  stakingDenom: VDL,
+  prizeDenom: 'ubze',
+  dailyAmount: 3_000_000n,
+  duration: 30,
+  payouts: 0,
+};
+const REWARDS_PARAMS: RewardsParams = {
+  createStakingRewardFee: { denom: 'ubze', amount: 50_000_000n },
+  createTradingRewardFee: { denom: 'ubze', amount: 60_000_000n },
+  createDenomRewardFee: { denom: 'ubze', amount: 70_000_000n },
+  createDenomRewardPrizeFee: { denom: 'ubze', amount: 80_000_000n },
+  addDenomRewardScheduleFee: { denom: 'ubze', amount: 90_000_000n },
+};
+
 interface Codec<P, M> {
   typeUrl: string;
   fromPartial(p: P): M;
@@ -130,6 +162,18 @@ function context(overrides: Partial<SummaryContext> = {}): SummaryContext {
     tokenFactoryParams: vi.fn().mockResolvedValue({
       createDenomFee: { denom: 'ubze', amount: 25_000_000_000n },
     }),
+    stakingReward: vi.fn((id: string) => Promise.resolve(id === REWARD.rewardId ? REWARD : null)),
+    rewardSchedule: vi.fn((denom: string, id: string) =>
+      Promise.resolve(denom === VDL && id === SCHEDULE.scheduleId ? SCHEDULE : null),
+    ),
+    raffle: vi.fn((denom: string) =>
+      Promise.resolve(denom === VDL ? { denom, ticketPrice: 2_000_000n } : null),
+    ),
+    publisher: vi.fn().mockResolvedValue(null),
+    rewardsParams: vi.fn().mockResolvedValue(REWARDS_PARAMS),
+    cointrunkParams: vi.fn().mockResolvedValue({
+      anonArticleCost: { denom: 'ubze', amount: 25_000_000n },
+    }),
   });
   const scan = stubScan({
     token: vi.fn((denom: string) =>
@@ -147,6 +191,7 @@ function context(overrides: Partial<SummaryContext> = {}): SummaryContext {
     markets: chain,
     orders: chain,
     fees: chain,
+    costs: chain,
     ownAddresses: [ME, ME2],
     addressBook: (a) => (a === ALEX ? 'Alex' : null),
     ...overrides,
@@ -593,6 +638,19 @@ describe('liquidity', () => {
     ]);
   });
 
+  it('shows LP shares in full, so a small position never reads as none', async () => {
+    const s = await run([
+      pack(MsgRemoveLiquidity, {
+        creator: ME,
+        poolId: 'pool-bze-usdc',
+        lpTokens: '1234567',
+        minBase: '1',
+        minQuote: '1',
+      }),
+    ]);
+    expect(s.hero).toBe('0.000001234567 LP');
+  });
+
   it('degrades to the pool id and base units for an unknown pool', async () => {
     const s = await run([
       pack(MsgAddLiquidity, {
@@ -629,14 +687,38 @@ describe('burner', () => {
     }
   });
 
-  it('summarises joining a raffle and says the price is on top', async () => {
+  it("shows what joining a raffle costs at the raffle's own ticket price", async () => {
     const s = await run([pack(MsgJoinRaffle, { creator: ME, denom: VDL, tickets: 3n })]);
-    expect(headline(s)).toBe('Join raffle · 3 tickets · VDL raffle');
-    expect(s.rows[0]).toEqual(['Raffle', 'VDL']);
-    expect(s.rows[1]).toEqual(['Tickets', '3']);
-    expect(s.rows[2]?.[1]).toContain('ticket price');
+    expect(headline(s)).toBe('Join raffle · 6.00 VDL · for 3 tickets in the VDL raffle');
+    expect(s.level).toBe('normal');
+    expect(s.rows).toEqual([
+      ['Raffle', 'VDL'],
+      ['Tickets', '3'],
+      ['Ticket price', '2.00 VDL'],
+      ['You pay', '6.00 VDL'],
+    ]);
     const one = await run([pack(MsgJoinRaffle, { creator: ME, denom: VDL, tickets: 1n })]);
-    expect(one.hero).toBe('1 ticket');
+    expect(one.sub).toBe('for 1 ticket in the VDL raffle');
+  });
+
+  it('needs the tick when the raffle cannot be read, or there is none', async () => {
+    const down = () => Promise.reject(new Error('node down'));
+    const none = () => Promise.resolve(null);
+    for (const raffle of [down, none]) {
+      const s = await run([pack(MsgJoinRaffle, { creator: ME, denom: VDL, tickets: 3n })], {
+        costs: { ...stubChain(), raffle },
+      });
+      expect(headline(s)).toBe('Join raffle · 3 tickets · VDL raffle');
+      expect(s.level).toBe('dangerous');
+      expect(needsTrust(s)).toBe(true);
+      expect(s.rows).toContainEqual(['You pay', "Couldn't be read"]);
+      expect(s.dangers).toEqual([
+        {
+          title: 'The wallet cannot read what this costs',
+          text: 'You pay 3 tickets at the ticket price of the VDL raffle. Continue only if you know that amount.',
+        },
+      ]);
+    }
   });
 });
 
@@ -754,7 +836,7 @@ describe('dangerous messages', () => {
         }),
       ),
     ]);
-    expect(periodic.hero).toBe('No limit in total, 1.00 BZE per period');
+    expect(periodic.hero).toBe('No limit in total, 1.00 BZE every 1 day');
     const odd = await run([
       fee(Any.fromPartial({ typeUrl: '/x.v1.OddAllowance', value: new Uint8Array() })),
     ]);
@@ -1471,6 +1553,7 @@ const SAMPLES: Record<string, AnyMsg> = {
     base: VDL,
     quote: 'ubze',
     fee: '0.003',
+    feeDest: '{"treasury":"0.5","burner":"0.2","providers":"0.3"}',
     initialBase: '1000000000',
     initialQuote: '500000000',
   }),
@@ -1707,6 +1790,8 @@ const GOVERNANCE_ONLY: [string, string][] = [
 
 const DANGEROUS = new Set([
   factory.MsgChangeAdmin.typeUrl,
+  // The first liquidity of a pool can never be withdrawn.
+  MsgCreateLiquidityPool.typeUrl,
   MsgCreateVestingAccount.typeUrl,
   MsgCreatePermanentLockedAccount.typeUrl,
   MsgCreatePeriodicVestingAccount.typeUrl,
@@ -1721,12 +1806,7 @@ const sample = (typeUrl: string): AnyMsg => {
 describe('BZE and cosmos message summaries', () => {
   it.each([
     [MsgCreateMarket.typeUrl, 'create', 'Create market · VDL/BZE · a new order book'],
-    [
-      MsgCreateLiquidityPool.typeUrl,
-      'liquidity',
-      'Create pool · VDL/BZE · 1,000.00 VDL + 500.00 BZE',
-    ],
-    [rewards.MsgJoinStaking.typeUrl, 'stake', 'Stake · 500000000 (base units) · in reward 7'],
+    [rewards.MsgJoinStaking.typeUrl, 'stake', 'Stake · 500.00 BZE · in reward 7'],
     [rewards.MsgExitStaking.typeUrl, 'stake', 'Unstake · Your stake · from reward 7'],
     [
       rewards.MsgClaimStakingRewards.typeUrl,
@@ -1741,7 +1821,7 @@ describe('BZE and cosmos message summaries', () => {
     [
       rewards.MsgUpdateStakingReward.typeUrl,
       'rewards',
-      'Extend staking reward · Reward 7 · by 10 days',
+      'Extend staking reward · 20.00 VDL · reward 7 by 10 days, for BZE stakers',
     ],
     [
       rewards.MsgDeleteStakingReward.typeUrl,
@@ -1751,7 +1831,7 @@ describe('BZE and cosmos message summaries', () => {
     [
       rewards.MsgDistributeStakingRewards.typeUrl,
       'rewards',
-      'Top up staking reward · 5000 (base units) · reward 7',
+      'Top up staking reward · 0.005 VDL · reward 7',
     ],
     [
       rewards.MsgCreateTradingReward.typeUrl,
@@ -1783,7 +1863,7 @@ describe('BZE and cosmos message summaries', () => {
     [
       rewards.MsgUpdateDenomRewardSchedule.typeUrl,
       'rewards',
-      'Extend holder rewards · Schedule 2 · for VDL holders, by 5 days',
+      'Extend holder rewards · 15.00 BZE · schedule 2 for VDL holders, by 5 days',
     ],
     [
       rewards.MsgDistributeDenomRewards.typeUrl,
@@ -1881,20 +1961,51 @@ describe('BZE and cosmos message summaries', () => {
       ['Staked token', 'BZE'],
       ['Minimum stake', '0.00 BZE'],
       ['Lock after unstaking', '1 day'],
-      ['You pay', "30.00 VDL + the chain's creation fee"],
+      ['You pay', '30.00 VDL'],
+      ['Creation fee', '50.00 BZE'],
     ]);
   });
 
-  it("never shows a reward total without the chain's creation fee", async () => {
+  it('shows the creation fee the rewards module charges next to every reward total', async () => {
+    const fees: [string, string][] = [
+      [rewards.MsgCreateStakingReward.typeUrl, '50.00 BZE'],
+      [rewards.MsgCreateTradingReward.typeUrl, '60.00 BZE'],
+      [rewards.MsgCreateDenomReward.typeUrl, '70.00 BZE'],
+      [rewards.MsgCreateDenomRewardSchedule.typeUrl, '90.00 BZE'],
+    ];
+    for (const [typeUrl, fee] of fees) {
+      const s = await run([sample(typeUrl)]);
+      expect(s.rows, typeUrl).toContainEqual(['Creation fee', fee]);
+    }
+    // Paying out a token a holder reward has never paid out costs a fee of its own.
+    for (const typeUrl of [
+      rewards.MsgCreateDenomRewardSchedule.typeUrl,
+      rewards.MsgDistributeDenomRewards.typeUrl,
+    ]) {
+      const s = await run([sample(typeUrl)]);
+      expect(s.rows, typeUrl).toContainEqual([
+        'New prize fee',
+        '80.00 BZE, if BZE is new to this reward',
+      ]);
+    }
+  });
+
+  it("names the chain's fee in words when the rewards params cannot be read", async () => {
+    const costs = { ...stubChain(), rewardsParams: () => Promise.reject(new Error('down')) };
     for (const typeUrl of [
       rewards.MsgCreateStakingReward.typeUrl,
       rewards.MsgCreateTradingReward.typeUrl,
+      rewards.MsgCreateDenomReward.typeUrl,
       rewards.MsgCreateDenomRewardSchedule.typeUrl,
     ]) {
-      const s = await run([sample(typeUrl)]);
-      const pay = s.rows.find(([label]) => label === 'You pay');
-      expect(pay?.[1], typeUrl).toMatch(/ \+ the chain's creation fee$/);
+      const s = await run([sample(typeUrl)], { costs });
+      expect(s.rows, typeUrl).toContainEqual(['Creation fee', "The chain's creation fee"]);
     }
+    const s = await run([sample(rewards.MsgDistributeDenomRewards.typeUrl)], { costs });
+    expect(s.rows).toContainEqual([
+      'New prize fee',
+      "The chain's fee for a new prize token, if BZE is new to this reward",
+    ]);
   });
 
   it("makes handing a token's admin to another address dangerous", async () => {
@@ -1910,11 +2021,174 @@ describe('BZE and cosmos message summaries', () => {
     ]);
   });
 
-  it('says extending a reward costs more, without a number it cannot know', async () => {
+  it("shows what extending a reward or a schedule costs, from the chain's own prize", async () => {
     const staking = await run([sample(rewards.MsgUpdateStakingReward.typeUrl)]);
-    expect(staking.rows).toContainEqual(['Cost', "The reward's daily prize × 10 days"]);
+    expect(staking.rows).toEqual([
+      ['Reward', '7', 'mono'],
+      ['Prize per day', '2.00 VDL'],
+      ['Extra days', '10 days'],
+      ['You pay', '20.00 VDL'],
+    ]);
     const holders = await run([sample(rewards.MsgUpdateDenomRewardSchedule.typeUrl)]);
-    expect(holders.rows).toContainEqual(['Cost', "The schedule's daily amount × 5 days"]);
+    expect(holders.rows).toEqual([
+      ['Holders of', 'VDL'],
+      ['Schedule', '2', 'mono'],
+      ['Per day', '3.00 BZE'],
+      ['Extra days', '5 days'],
+      ['You pay', '15.00 BZE'],
+    ]);
+  });
+
+  it('needs the tick when the reward or the schedule cannot be read', async () => {
+    const down = () => Promise.reject(new Error('node down'));
+    const none = () => Promise.resolve(null);
+    for (const read of [down, none]) {
+      const costs = { ...stubChain(), stakingReward: read, rewardSchedule: read };
+      const extend = await run([sample(rewards.MsgUpdateStakingReward.typeUrl)], { costs });
+      expect(headline(extend)).toBe('Extend staking reward · Reward 7 · by 10 days');
+      expect(extend.level).toBe('dangerous');
+      expect(extend.rows).toContainEqual(['You pay', "Couldn't be read"]);
+      expect(extend.dangers[0]?.text).toBe(
+        "You pay the reward's daily prize × 10 days. Continue only if you know that amount.",
+      );
+      const topUp = await run([sample(rewards.MsgDistributeStakingRewards.typeUrl)], { costs });
+      expect(headline(topUp)).toBe('Top up staking reward · 5000 (base units) · reward 7');
+      expect(topUp.level).toBe('dangerous');
+      const stake = await run([sample(rewards.MsgJoinStaking.typeUrl)], { costs });
+      expect(stake.level).toBe('dangerous');
+      expect(stake.rows).toContainEqual(['Lock after unstaking', "Couldn't be read"]);
+      const holders = await run([sample(rewards.MsgUpdateDenomRewardSchedule.typeUrl)], { costs });
+      expect(headline(holders)).toBe(
+        'Extend holder rewards · Schedule 2 · for VDL holders, by 5 days',
+      );
+      expect(holders.level).toBe('dangerous');
+      for (const s of [extend, topUp, stake, holders]) expect(needsTrust(s)).toBe(true);
+    }
+  });
+
+  it('shows the token, the amount and the lock of a stake', async () => {
+    const s = await run([sample(rewards.MsgJoinStaking.typeUrl)]);
+    expect(s.rows).toEqual([
+      ['Reward', '7', 'mono'],
+      ['Amount', '500.00 BZE'],
+      ['Lock after unstaking', '7 days'],
+      ['Minimum stake', '1.00 BZE'],
+    ]);
+    const unlocked = await run([sample(rewards.MsgJoinStaking.typeUrl)], {
+      costs: { ...stubChain(), stakingReward: () => Promise.resolve({ ...REWARD, lock: 0 }) },
+    });
+    expect(unlocked.rows).toContainEqual(['Lock after unstaking', 'None']);
+  });
+
+  it('reads each reward once per summary and bounds how many it reads', async () => {
+    const stakingReward = vi.fn((id: string) => Promise.resolve({ ...REWARD, rewardId: id }));
+    const costs = { ...stubChain(), stakingReward };
+    const extend = (rewardId: string) =>
+      pack(rewards.MsgUpdateStakingReward, { creator: ME, rewardId, duration: '1' });
+    await run([extend('7'), extend('7'), extend('7')], { costs });
+    expect(stakingReward).toHaveBeenCalledTimes(1);
+    stakingReward.mockClear();
+    const many = Array.from({ length: 20 }, (_, i) => extend(String(i + 1)));
+    const s = await run(many, { costs });
+    expect(stakingReward).toHaveBeenCalledTimes(16);
+    expect(s.messages.slice(0, 16).every((m) => m.level === 'normal')).toBe(true);
+    expect(s.messages.slice(16).every((m) => m.level === 'dangerous')).toBe(true);
+  });
+
+  it('never asks the node about an id or a denom of the wrong shape', async () => {
+    const stakingReward = vi.fn(() => Promise.resolve(REWARD));
+    const raffle = vi.fn(() => Promise.resolve({ denom: VDL, ticketPrice: 1n }));
+    const s = await run(
+      [
+        pack(rewards.MsgUpdateStakingReward, { creator: ME, rewardId: '../7?x', duration: '1' }),
+        pack(MsgJoinRaffle, { creator: ME, denom: 'a b', tickets: 1n }),
+      ],
+      { costs: { ...stubChain(), stakingReward, raffle } },
+    );
+    expect(stakingReward).not.toHaveBeenCalled();
+    expect(raffle).not.toHaveBeenCalled();
+    expect(s.messages.map((m) => m.level)).toEqual(['dangerous', 'dangerous']);
+  });
+
+  it('says a new pool locks its first liquidity for good, and who gets its swap fee', async () => {
+    const s = await run([sample(MsgCreateLiquidityPool.typeUrl)]);
+    expect(headline(s)).toBe('Create pool · VDL/BZE · 1,000.00 VDL + 500.00 BZE, locked for good');
+    expect(s.level).toBe('dangerous');
+    expect(needsTrust(s)).toBe(true);
+    expect(s.rows).toEqual([
+      ['Pool', 'VDL/BZE'],
+      ['You add', '1,000.00 VDL + 500.00 BZE'],
+      ['You get back', 'Nothing: this deposit can never be withdrawn'],
+      ['Swap fee', '0.3%'],
+      ['Swap fee goes', '30% to liquidity providers, 50% to the treasury, 20% burned'],
+      ['Kind', 'Standard'],
+      ['Creation fee', '25,000.00 BZE'],
+    ]);
+    expect(s.dangers[0]?.title).toBe('You can never withdraw this deposit');
+  });
+
+  it('never guesses a fee split it cannot read for sure', async () => {
+    const splits = [
+      'not json',
+      '{"treasury":"0.5","burner":"0.2"}',
+      '{"treasury":"0.5","burner":"0.2","providers":"0.3","extra":"0"}',
+      '{"treasury":"0.5","burner":"0.2","providers":"0.3","Treasury":"1"}',
+      '{"Treasury":"0.5","burner":"0.2","providers":"0.3"}',
+      '{"treasury":0.5,"burner":"0.2","providers":"0.3"}',
+      '{"treasury":"-0.5","burner":"0.2","providers":"0.3"}',
+    ];
+    for (const feeDest of splits) {
+      const s = await run([
+        pack(MsgCreateLiquidityPool, {
+          creator: ME,
+          base: VDL,
+          quote: 'ubze',
+          fee: '0.003',
+          feeDest,
+          initialBase: '1',
+          initialQuote: '1',
+        }),
+      ]);
+      const split = s.rows.find(([label]) => label === 'Swap fee goes')?.[1];
+      expect(split, feeDest).toMatch(/^Unreadable \(/);
+    }
+  });
+
+  it('shows the article fee of an address that is not an active publisher, and none for one', async () => {
+    const paid = await run([sample(MsgAddArticle.typeUrl)]);
+    expect(paid.level).toBe('normal');
+    expect(paid.rows).toContainEqual(['You pay', '25.00 BZE']);
+    const inactive = await run([sample(MsgAddArticle.typeUrl)], {
+      costs: {
+        ...context().costs,
+        publisher: () => Promise.resolve({ address: ME, active: false }),
+      },
+    });
+    expect(inactive.rows).toContainEqual(['You pay', '25.00 BZE']);
+    const publisher = await run([sample(MsgAddArticle.typeUrl)], {
+      costs: {
+        ...context().costs,
+        publisher: () => Promise.resolve({ address: ME, active: true }),
+        cointrunkParams: () => Promise.reject(new Error('not needed')),
+      },
+    });
+    expect(publisher.level).toBe('normal');
+    expect(publisher.rows).toContainEqual(['You pay', 'None: you are a publisher']);
+  });
+
+  it('needs the tick when the article fee cannot be read', async () => {
+    const down = () => Promise.reject(new Error('node down'));
+    const cases = [
+      { ...context().costs, publisher: down },
+      { ...context().costs, cointrunkParams: down },
+      { ...context().costs, cointrunkParams: () => Promise.resolve({}) },
+    ];
+    for (const costs of cases) {
+      const s = await run([sample(MsgAddArticle.typeUrl)], { costs });
+      expect(s.level).toBe('dangerous');
+      expect(s.rows).toContainEqual(['You pay', "Couldn't be read"]);
+      expect(needsTrust(s)).toBe(true);
+    }
   });
 
   it('says giving up a token admin stops minting, and stays normal', async () => {
@@ -3113,5 +3387,57 @@ describe('amounts that are not plain whole numbers', () => {
       }),
     ]);
     expect(JSON.stringify(s)).not.toMatch(/777\.7/);
+  });
+});
+
+describe('what the user pays', () => {
+  const WEI = 10n ** 18n;
+
+  it('shows every decimal of what is given up, locked or added', async () => {
+    const eth = (amount: bigint) => ({ denom: ETH, amount: amount.toString() });
+    const sent = await run([send(ALEX, [eth(WEI + 1n)])]);
+    expect(sent.hero).toBe('1.000000000000000001 ETH');
+    const swapped = await run([
+      pack(MsgMultiSwap, {
+        creator: ME,
+        routes: ['pool-bze-usdc'],
+        input: eth(1n),
+        minOutput: { denom: USDC, amount: '1' },
+      }),
+    ]);
+    expect(swapped.rows).toContainEqual(['You pay', '0.000000000000000001 ETH']);
+    const delegated = await run([
+      pack(MsgDelegate, { delegatorAddress: ME, validatorAddress: VALOPER, amount: eth(WEI / 3n) }),
+    ]);
+    expect(delegated.hero).toBe('0.333333333333333333 ETH');
+  });
+
+  it('flags the wrapper of a message whose cost cannot be read', async () => {
+    const costs = { ...stubChain(), raffle: () => Promise.reject(new Error('node down')) };
+    const join = pack(MsgJoinRaffle, { creator: ME, denom: VDL, tickets: 3n });
+    const inExec = await run([exec(join)], { costs });
+    expect(inExec.level).toBe('dangerous');
+    expect(inExec.dangers.map((d) => d.title)).toContain('The wallet cannot read what this costs');
+    const inProposal = await run([proposal(join)], { costs });
+    expect(inProposal.level).toBe('dangerous');
+    expect(needsTrust(inProposal)).toBe(true);
+  });
+
+  it('keys a summary by everything it shows', async () => {
+    const a = await run([send()]);
+    expect(summaryKey(a)).toMatch(/^[0-9a-f]{64}$/);
+    expect(summaryKey(await run([send()]))).toBe(summaryKey(a));
+    expect(summaryKey(await run([send(ALEX, [bze('1000000001')])]))).not.toBe(summaryKey(a));
+    const join = pack(MsgJoinRaffle, { creator: ME, denom: VDL, tickets: 3n });
+    const before = await run([join]);
+    const pricier = await run([join], {
+      costs: {
+        ...context().costs,
+        raffle: () => Promise.resolve({ denom: VDL, ticketPrice: 3_000_000n }),
+      },
+    });
+    expect(summaryKey(pricier)).not.toBe(summaryKey(before));
+    // A summary that went through the message channel as JSON keeps its key.
+    expect(summaryKey(JSON.parse(JSON.stringify(before)) as TxSummary)).toBe(summaryKey(before));
   });
 });
