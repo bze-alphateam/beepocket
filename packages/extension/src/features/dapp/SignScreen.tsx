@@ -291,10 +291,15 @@ export function SignScreen({ view, done, queue }: SignScreenProps) {
   const [prefill, setPrefill] = useState<string | undefined>(undefined);
   // `null`: closed; `'all'`: the whole request; a number: that message.
   const [details, setDetails] = useState<number | 'all' | null>(null);
-  const [trusted, setTrusted] = useState(false);
+  // The tick holds for the summary it was given on: one that changed needs it again.
+  const [trustedKey, setTrustedKey] = useState<string | null>(null);
+  const trusted = trustedKey === view.reviewKey;
+  const setTrusted = (on: boolean) => {
+    setTrustedKey(on ? view.reviewKey : null);
+  };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { armed, guard } = useArmed();
+  const { armed, guard } = useArmed(view.reviewKey);
 
   // A fee token the signer can no longer pay with falls back to the worker's pick.
   const base = view.options.find((o) => feeKey(o) === picked) ?? view.fee;

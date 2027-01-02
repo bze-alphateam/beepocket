@@ -427,6 +427,7 @@ describe('the sign screen', () => {
     await settle();
     expect(t.host.querySelector('h1')?.textContent).not.toBe(en['dapp.done.approved']);
     expect(t.host.querySelector('.bp-sign-big')?.textContent).toBe('2 BZE');
+    expect(t.host.textContent).toContain(en['dapp.sign.summaryChanged']);
   });
 
   it('approves with the fee token picked on the fee sheet', async () => {
@@ -868,6 +869,26 @@ const tick = (host: HTMLElement) =>
 const ticked = (host: HTMLElement) => tick(host).getAttribute('aria-checked') === 'true';
 
 describe('the sign screen: risk levels', () => {
+  it('drops the tick when the summary on screen changes', async () => {
+    const first = await signView([grant()]);
+    const changed = { ...first, reviewKey: 'key-s2' };
+    const views: RequestView[] = [first, changed];
+    const t = rig({
+      ...base,
+      'dapp.current': () => ok(views.shift() ?? changed),
+      'dapp.answer': () => fail('summary-changed', 'What this request costs changed.'),
+    });
+    await settle();
+    setTick(t.host);
+    await settle();
+    expect(disabled(t.host, 'Approve')).toBe(false);
+    fireEvent(button(t.host, 'Approve'), 'click');
+    await settle();
+    await settle();
+    expect(ticked(t.host)).toBe(false);
+    expect(disabled(t.host, 'Approve')).toBe(true);
+  });
+
   it('shows an unknown message by name with one note, and its raw message in Details', async () => {
     const t = signRig(await signView([nothingMsg()]));
     await settle();
