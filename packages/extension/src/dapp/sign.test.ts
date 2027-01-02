@@ -738,7 +738,7 @@ describe('signDirect review and approval', () => {
     const t = await rig();
     await t.connect();
     const r = await review(t);
-    await t.answer(r.id, { approve: false });
+    expect(await t.answer(r.id, { approve: false })).toEqual({ ok: true, value: {} });
     expect(t.answerOf(r.id)).toMatchObject({ error: { code: 'rejected' } });
   });
 
@@ -867,6 +867,84 @@ describe('signDirect review and approval', () => {
     });
     await t.answer(r.id, { approve: true, ...reviewed(r.view) });
     expect(t.answerOf(r.id)).toMatchObject({ error: { code: 'not-connected' } });
+  });
+});
+
+describe('an Approve that the last check refuses', () => {
+  const NO_NODE = {
+    code: 'invalid-request',
+    message: 'The network did not answer. Try again in a moment.',
+  };
+
+  it('tells the window nothing was signed, and the page what it would be told anyway', async () => {
+    const t = await rig();
+    await t.connect();
+    const r = await review(t);
+    // The node stops answering between the review and the Approve.
+    t.node.estimate = () => Promise.reject(new TransportError('unreachable'));
+    const res = await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    expect(res).toEqual({ ok: true, value: { refused: NO_NODE } });
+    expect(t.answerOf(r.id)).toEqual({ id: r.id, error: NO_NODE });
+    expect(t.signedOf(r.id)).toBeUndefined();
+    // The same words a page gets when the node is down as it asks.
+    const again = await t.ask('signDirect', r.params);
+    expect(t.answerOf(again.id)).toEqual({ id: again.id, error: NO_NODE });
+    expect(await t.dapp.queue()).toMatchObject({ count: 0 });
+  });
+
+  it('says so too while another request waits, which keeps waiting', async () => {
+    const t = await rig();
+    await t.connect();
+    const r = await review(t);
+    const next = await t.ask('signDirect', request({ memo: 'second' }).params);
+    t.node.account = null;
+    const res = await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    const unfunded = { code: 'invalid-request', message: 'Fund this address first.' };
+    expect(res).toEqual({ ok: true, value: { refused: unfunded } });
+    expect(t.answerOf(r.id)).toEqual({ id: r.id, error: unfunded });
+    expect(t.signedOf(r.id)).toBeUndefined();
+    expect(t.answerOf(next.id)).toBeUndefined();
+    expect(await t.dapp.queue()).toMatchObject({ count: 1, headId: next.id });
+  });
+
+  it('names a site disconnected meanwhile, as the page hears it', async () => {
+    const t = await rig();
+    await t.connect();
+    const r = await review(t);
+    await t.wallet.updateProfile((p) => {
+      p.sites.mainnet = {};
+      return p;
+    });
+    const res = await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    expect(res).toEqual({ ok: true, value: { refused: NOT_CONNECTED } });
+    expect(t.answerOf(r.id)).toEqual({ id: r.id, error: NOT_CONNECTED });
+  });
+
+  it('reports a signed Approve as done, with nothing more', async () => {
+    const t = await rig();
+    await t.connect();
+    const r = await review(t);
+    expect(await t.answer(r.id, { approve: true, fee: feeFor(r.view) })).toEqual({
+      ok: true,
+      value: {},
+    });
+    expect(t.signedOf(r.id)).toBeDefined();
+  });
+
+  it('keeps the password and fee-changed paths as they were', async () => {
+    const t = await rig();
+    await t.connect();
+    const r = await review(t);
+    const changed = await t.answer(r.id, {
+      approve: true,
+      fee: { denom: 'ubze', amount: '1', gasLimit: r.view.fee.gasLimit },
+    });
+    expect(changed).toMatchObject({ ok: false, error: { code: 'review-changed' } });
+    await t.wallet.weakLock();
+    const locked = await t.answer(r.id, { approve: true, fee: feeFor(r.view) });
+    expect(locked).toMatchObject({ ok: false, error: { code: 'needs-password' } });
+    expect(t.answerOf(r.id)).toBeUndefined();
+    expect(await t.dapp.queue()).toMatchObject({ count: 1, headId: r.id });
   });
 });
 

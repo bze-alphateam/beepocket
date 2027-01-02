@@ -37,7 +37,7 @@ import { PasswordGate } from '../lock/PasswordGate';
 import { applyOverride, pricingOf, priceText, type AppliedFee } from '../send/Advanced';
 import { feeText } from '../send/format';
 import { feeKey, FeeSheet } from '../send/Sheets';
-import { requestBadge, type Answer } from './answers';
+import { endingOf, requestBadge, type Answer } from './answers';
 import { useArmed } from './armed';
 import { siteName } from './ConnectedSitesScreen';
 import { useFirstToken } from './theme';
@@ -49,6 +49,11 @@ export interface SignScreenProps {
    * screen; the screen sends nothing more until then.
    */
   done: (answer?: Answer) => Promise<void>;
+  /**
+   * Runs an answer from sending it until what comes next is on screen (or it failed): the window
+   * keeps this view meanwhile.
+   */
+  hold: (run: () => Promise<void>) => Promise<void>;
   /** Requests waiting in all, this one included; 2 or more shows "1 of N". */
   queue?: number | undefined;
 }
@@ -283,7 +288,7 @@ function highOf(check: SiteFeeCheck): HighSiteFee | undefined {
  * dangerous request, or one with a message BeePocket cannot show, needs the tick before Approve
  * works; the worker checks it again.
  */
-export function SignScreen({ view, done, queue }: SignScreenProps) {
+export function SignScreen({ view, done, hold, queue }: SignScreenProps) {
   const client = useClient();
   useFirstToken();
   const [picked, setPicked] = useState(feeKey(view.fee));
@@ -324,7 +329,7 @@ export function SignScreen({ view, done, queue }: SignScreenProps) {
     setBusy(true);
     setError(null);
     try {
-      await send(approve);
+      await hold(() => send(approve));
     } finally {
       setBusy(false);
     }
@@ -351,8 +356,8 @@ export function SignScreen({ view, done, queue }: SignScreenProps) {
     // Whatever comes next, the screen stays inert until the worker's next view is on screen.
     if (res.ok) {
       await done({
+        ...endingOf(approve, res.value),
         kind: 'sign',
-        approved: approve,
         origin: view.origin,
         label: view.signer.label,
         fee,
