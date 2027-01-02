@@ -29,6 +29,7 @@ function validatePrepare(payload: unknown): Result<SendPrepareRequest> {
     typeof p.denom !== 'string' ||
     typeof p.amount !== 'string' ||
     (p.max !== undefined && typeof p.max !== 'boolean') ||
+    (p.memo !== undefined && typeof p.memo !== 'string') ||
     (p.feeDenom !== undefined && typeof p.feeDenom !== 'string')
   ) {
     return fail(ErrorCodes.badRequest, 'send.prepare got a malformed request.');
@@ -44,6 +45,7 @@ function validatePrepare(payload: unknown): Result<SendPrepareRequest> {
     denom: p.denom,
     amount: p.amount,
     ...(p.max === undefined ? {} : { max: p.max }),
+    ...(p.memo === undefined ? {} : { memo: p.memo }),
     ...(p.feeDenom === undefined ? {} : { feeDenom: p.feeDenom }),
     ...(override === undefined ? {} : { override }),
   });
@@ -61,7 +63,8 @@ function validateSubmit(payload: unknown): Result<SendSubmitRequest> {
     typeof p.amount !== 'string' ||
     typeof p.feeDenom !== 'string' ||
     typeof p.feeAmount !== 'string' ||
-    typeof p.gasLimit !== 'string'
+    typeof p.gasLimit !== 'string' ||
+    (p.memo !== undefined && typeof p.memo !== 'string')
   ) {
     return fail(ErrorCodes.badRequest, 'send.submit got a malformed request.');
   }
@@ -79,6 +82,7 @@ function validateSubmit(payload: unknown): Result<SendSubmitRequest> {
     feeDenom: p.feeDenom,
     feeAmount: p.feeAmount,
     gasLimit: p.gasLimit,
+    ...(p.memo === undefined ? {} : { memo: p.memo }),
     ...(override === undefined ? {} : { override }),
   });
 }

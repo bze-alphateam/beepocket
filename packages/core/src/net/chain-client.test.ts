@@ -41,6 +41,7 @@ import {
   TransportError,
   TxTimeoutError,
   UnexpectedResponseError,
+  UnsupportedAccountError,
   withBalancesOf,
   type ChainClient,
   type HttpTransport,
@@ -80,17 +81,78 @@ describe('RestChainClient.account', () => {
     expect(await new RestChainClient(t, MAINNET).account('bze1new')).toBeNull();
   });
 
-  it('rejects account types other than BaseAccount', async () => {
-    const body = {
-      account: {
-        ...accountMain.body.account,
-        '@type': '/cosmos.vesting.v1beta1.ContinuousVestingAccount',
+  /** The base account every other account type nests: here, nowhere at the top level. */
+  const base = { address: 'bze1x', pub_key: null, account_number: '11706', sequence: '4' };
+  const vesting = (endTime: string) => ({
+    base_account: base,
+    original_vesting: [{ denom: 'ubze', amount: '1000000' }],
+    delegated_free: [],
+    delegated_vesting: [],
+    end_time: endTime,
+  });
+  /** Vesting accounts as a node answers them, the base fields under `base_vesting_account`. */
+  const vestingAccounts: [string, Record<string, unknown>][] = [
+    [
+      'ContinuousVestingAccount',
+      { base_vesting_account: vesting('1798761600'), start_time: '1767225600' },
+    ],
+    ['DelayedVestingAccount', { base_vesting_account: vesting('1798761600') }],
+    [
+      'PeriodicVestingAccount',
+      {
+        base_vesting_account: vesting('1798761600'),
+        start_time: '1767225600',
+        vesting_periods: [{ length: '31536000', amount: [{ denom: 'ubze', amount: '1000000' }] }],
       },
-    };
-    const t = mainnet().on('GET', '/cosmos/auth/v1beta1/accounts/bze1x', json(200, body));
-    await expect(new RestChainClient(t, MAINNET).account('bze1x')).rejects.toThrow(
-      expect.objectContaining({ name: 'UnexpectedResponseError', path: 'account.@type' }) as Error,
-    );
+    ],
+    ['PermanentLockedAccount', { base_vesting_account: vesting('0') }],
+  ];
+  const answering = (account: Record<string, unknown>) =>
+    mainnet().on('GET', '/cosmos/auth/v1beta1/accounts/bze1x', json(200, { account }));
+
+  it('names a vesting account as such, not as a malformed answer', async () => {
+    for (const [kind, fields] of vestingAccounts) {
+      const type = `/cosmos.vesting.v1beta1.${kind}`;
+      const t = answering({ '@type': type, ...fields });
+      const read = new RestChainClient(t, MAINNET).account('bze1x');
+      await expect(read).rejects.toBeInstanceOf(UnsupportedAccountError);
+      await expect(read).rejects.not.toBeInstanceOf(UnexpectedResponseError);
+      await expect(read).rejects.toMatchObject({ accountType: type, vesting: true });
+    }
+  });
+
+  it('rejects any other account type than BaseAccount as unsupported, not vesting', async () => {
+    const type = '/cosmos.auth.v1beta1.ModuleAccount';
+    const t = answering({
+      '@type': type,
+      base_account: base,
+      name: 'distribution',
+      permissions: [],
+    });
+    const read = new RestChainClient(t, MAINNET).account('bze1x');
+    await expect(read).rejects.toBeInstanceOf(UnsupportedAccountError);
+    await expect(read).rejects.toMatchObject({ accountType: type, vesting: false });
+  });
+
+  it('treats an @type that is not an account type URL as a malformed answer', async () => {
+    for (const type of [
+      '',
+      'not a type',
+      'cosmos.vesting.v1beta1.DelayedVestingAccount',
+      '/cosmos..DelayedVestingAccount',
+      '/cosmos.vesting.v1beta1.DelayedVestingAccount ',
+      `/cosmos.${'a'.repeat(200)}.DelayedVestingAccount`,
+    ]) {
+      const t = answering({ '@type': type, base_vesting_account: vesting('1798761600') });
+      const read = new RestChainClient(t, MAINNET).account('bze1x');
+      await expect(read).rejects.not.toBeInstanceOf(UnsupportedAccountError);
+      await expect(read).rejects.toThrow(
+        expect.objectContaining({
+          name: 'UnexpectedResponseError',
+          path: 'account.@type',
+        }) as Error,
+      );
+    }
   });
 
   it('names the missing field', async () => {

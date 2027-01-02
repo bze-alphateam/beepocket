@@ -9,6 +9,7 @@ import {
   WrongPasswordError,
   DecryptError,
   INITIAL_THROTTLE_STATE,
+  UnsupportedAccountError,
   type ChainClient,
   type Clock,
   type EncryptedRecord,
@@ -690,8 +691,9 @@ async function hasActivity(chain: ChainClient, address: string): Promise<boolean
   }
   try {
     return (await chain.account(address)) !== null;
-  } catch {
-    return false;
+  } catch (e) {
+    // A vesting account (or any other type the wallet can't use yet) exists, so it is used.
+    return e instanceof UnsupportedAccountError;
   }
 }
 

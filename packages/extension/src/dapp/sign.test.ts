@@ -9,10 +9,14 @@ import {
   deriveAccount,
   encodeMsgSend,
   NETWORKS,
+  HttpStatusError,
   RestChainClient,
   SimulationError,
   signDocBytes,
+  TransportError,
   txRawBytes,
+  UnexpectedResponseError,
+  UnsupportedAccountError,
   Vault,
   WebCryptoCipher,
   withSignal,
@@ -87,7 +91,8 @@ const TOKENS: Record<string, { symbol: string; decimals: number }> = {
 };
 
 interface Node {
-  account: { accountNumber: bigint; sequence: bigint; pubKey: null } | null;
+  /** null: the address is not on chain yet; an error: the lookup fails with it. */
+  account: { accountNumber: bigint; sequence: bigint; pubKey: null } | null | Error;
   estimate: () => Promise<FeeEstimate>;
   /** What each estimate was asked for. */
   estimates: EstimateParams[];
@@ -170,7 +175,10 @@ async function rig(options: { local?: FakeArea } = {}) {
   const env: ChainEnv = {
     network: NETWORKS.mainnet,
     chain: {
-      account: () => Promise.resolve(node.account),
+      account: () =>
+        node.account instanceof Error
+          ? Promise.reject(node.account)
+          : Promise.resolve(node.account),
       balances: () => Promise.resolve(node.balances),
       balance: (_address, denom) => Promise.resolve(node.balances.get(denom) ?? 0n),
       broadcast: (bytes) => node.broadcast(bytes),
@@ -466,6 +474,53 @@ describe('signDirect refuses before any window opens', () => {
       error: { code: 'invalid-request', message: 'Fund this address first.' },
     });
     expect(t.created).toHaveLength(windows);
+  });
+
+  it('for a vesting account, saying so plainly', async () => {
+    const t = await rig();
+    await t.connect();
+    t.node.account = new UnsupportedAccountError('/cosmos.vesting.v1beta1.PeriodicVestingAccount');
+    const windows = t.created.length;
+    const a = await t.ask('signDirect', request().params);
+    expect(t.answerOf(a.id)).toMatchObject({
+      error: {
+        code: 'invalid-request',
+        message: "This is a vesting account. BeePocket can't sign for it yet.",
+      },
+    });
+    expect(t.created).toHaveLength(windows);
+  });
+
+  it('for another kind of account, not as a network problem', async () => {
+    const t = await rig();
+    await t.connect();
+    t.node.account = new UnsupportedAccountError('/cosmos.auth.v1beta1.ModuleAccount');
+    const a = await t.ask('signDirect', request().params);
+    expect(t.answerOf(a.id)).toMatchObject({
+      error: {
+        code: 'invalid-request',
+        message: "BeePocket can't sign for this kind of account yet.",
+      },
+    });
+  });
+
+  it('with the network message when the account lookup fails or answers garbage', async () => {
+    for (const error of [
+      new TransportError('offline'),
+      new HttpStatusError(502, 'https://node'),
+      new UnexpectedResponseError('account.sequence', 'expected an unsigned integer string'),
+    ]) {
+      const t = await rig();
+      await t.connect();
+      t.node.account = error;
+      const a = await t.ask('signDirect', request().params);
+      expect(t.answerOf(a.id)).toMatchObject({
+        error: {
+          code: 'invalid-request',
+          message: 'The network did not answer. Try again in a moment.',
+        },
+      });
+    }
   });
 
   it('with the nodes words when the simulation fails', async () => {
