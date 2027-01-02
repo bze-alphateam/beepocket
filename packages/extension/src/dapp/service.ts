@@ -4,6 +4,7 @@ import {
   fail,
   ok,
   DappProtocolCodes,
+  type AnswerResult,
   type CurrentRequest,
   type QueueView,
   type RequestView,
@@ -357,15 +358,16 @@ export class DappService {
    * and the ticket the window was shown): anything else is `unknown-request`, and the window
    * asks again for what waits.
    */
-  async answer(id: string, user: UserAnswer): Promise<Result<Record<string, never>>> {
+  async answer(id: string, user: UserAnswer): Promise<Result<AnswerResult>> {
     await this.expireDue();
     const request = await this.deps.requests.claim(id, user.ticket);
     if (!request)
       return fail(DappProtocolCodes.unknownRequest, 'This request is no longer waiting.');
     const handler = this.deps.registry.get(request.method);
     if (!handler) {
-      await this.deliver(request, refuse(DappErrorCodes.invalidRequest, 'Unknown method.'));
-      return ok({});
+      const outcome = refuse(DappErrorCodes.invalidRequest, 'Unknown method.');
+      await this.deliver(request, outcome);
+      return ok(ended(user, outcome));
     }
     let result: Result<Outcome>;
     try {
@@ -382,7 +384,7 @@ export class DappService {
       return result;
     }
     await this.deliver(request, result.value);
-    return ok({});
+    return ok(ended(user, result.value));
   }
 
   /** A closed tab leaves nobody to answer. */
@@ -399,6 +401,16 @@ export class DappService {
   private deliver(request: PendingRequest, outcome: Outcome): Promise<void> {
     return this.deps.deliverer.answer(request, request.id, outcome);
   }
+}
+
+/**
+ * What the window learns of an answer the site got. An approval that ends in a refusal (the
+ * last check before signing or connecting failed) is said to be one, with the words the site
+ * got, so it never looks approved; the user's own Reject and a done approval need nothing more.
+ */
+function ended(user: UserAnswer, outcome: Outcome): AnswerResult {
+  if (!user.approve || !('error' in outcome)) return {};
+  return { refused: { code: outcome.error.code, message: outcome.error.message } };
 }
 
 function view(
